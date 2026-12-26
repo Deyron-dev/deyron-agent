@@ -1,0 +1,15 @@
+{
+  "name": "deyron-agent",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Shows what was checked, what broke and what needs your attention across branches written by coding agents.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "bin": { "deyron": "./src/cli/main.ts" },
+  "exports": { ".": "./src/core/index.ts" },
+  "scripts": {
+    "deyron": "node src/cli/main.ts",
+    "test": "node --test \"test/*.test.ts\""
+  }
+}

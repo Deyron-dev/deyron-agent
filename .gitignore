@@ -1,0 +1,27 @@
+# Dependencies and builds
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs and local data
+*.log
+*.sqlite
+tmp/
+
+# Editor and operating system files
+.idea/
+.vs/
+.vscode/
+.claude/settings.local.json
+.claude/worktrees/
+.DS_Store
+Thumbs.db
+desktop.ini

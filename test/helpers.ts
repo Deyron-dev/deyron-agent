@@ -1,0 +1,69 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { TestContext } from 'node:test';
+import { cleanEnv } from '../src/core/git.ts';
+
+export type Files = Record<string, string | null>;
+
+/** A throwaway Git repository whose path has spaces and non-English letters. */
+export class TestRepo {
+  readonly dir: string;
+  readonly parent: string;
+
+  constructor(t: TestContext, files: Files) {
+    this.parent = mkdtempSync(join(tmpdir(), 'deyron-test-'));
+    this.dir = join(this.parent, 'my prøject 测试');
+    mkdirSync(this.dir);
+    t.after(() => rmSync(this.parent, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }));
+    this.git('init', '--quiet', '--initial-branch=main');
+    this.git('config', 'user.name', 'Test');
+    this.git('config', 'user.email', 'test@localhost');
+    this.git('config', 'commit.gpgsign', 'false');
+    this.commit(files, 'Start');
+  }
+
+  git(...args: string[]): string {
+    return execFileSync('git', args, { cwd: this.dir, encoding: 'utf8', env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+
+  write(files: Files, root = this.dir): void {
+    for (const [path, content] of Object.entries(files)) {
+      const target = join(root, path);
+      if (content === null) rmSync(target);
+      else {
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, content);
+      }
+    }
+  }
+
+  commit(files: Files, message = 'Change'): string {
+    this.write(files);
+    this.git('add', '--all');
+    this.git('commit', '--quiet', '--allow-empty', '-m', message);
+    return this.git('rev-parse', 'HEAD').trim();
+  }
+
+  /** Creates a branch from main with one commit, then returns to main. */
+  branch(name: string, files: Files, message?: string): string {
+    this.git('switch', '--quiet', '-c', name, 'main');
+    const commit = this.commit(files, message);
+    this.git('switch', '--quiet', 'main');
+    return commit;
+  }
+}
+
+/** A tiny project whose check needs nothing installed. */
+export const PROJECT: Files = {
+  'package.json': '{ "type": "module", "scripts": { "test": "node --test" } }\n',
+  'price.js': 'export const price = (amount) => amount * 2;\n\n\n\nexport const tax = (amount) => amount / 10;\n',
+  'total.js': "import { price } from './price.js';\nexport const total = (list) => list.reduce((sum, item) => sum + price(item), 0);\n",
+  'price.test.js':
+    "import test from 'node:test';\nimport assert from 'node:assert';\nimport { price } from './price.js';\ntest('doubles', () => assert.equal(price(2), 4));\ntest('zero', () => assert.equal(price(0), 0));\n",
+  'total.test.js':
+    "import test from 'node:test';\nimport assert from 'node:assert';\nimport { total } from './total.js';\ntest('adds up', () => assert.equal(total([1, 2]), 6));\n",
+};
+
+export const CHECK = 'node --test';
