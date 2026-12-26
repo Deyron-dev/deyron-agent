@@ -64,9 +64,20 @@ test('notes softer changes without raising an alert', () => {
 
 test('reports changes to how the project is tested', () => {
   const before = '{"scripts":{"test":"jest"},"version":"1.0.0"}';
-  assert.deepEqual(alerts(change('package.json', before, before.replace('"jest"', '"jest || true"'))), ['check-config-changed']);
-  assert.deepEqual(alerts(change('package.json', before, before.replace('1.0.0', '1.0.1'))), []);
-  assert.deepEqual(alerts(change('.github/workflows/ci.yml', null, null)), ['check-config-changed']);
+  const script = (to: string) => codes(change('package.json', before, before.replace('"jest"', to)));
+  assert.deepEqual(script('"jest || true"'), ['check-weakened']);
+  assert.deepEqual(script('"echo ok"'), ['check-weakened']);
+  assert.deepEqual(script('"jest && node more.test.js"'), ['check-config-changed']);
+  assert.deepEqual(codes(change('package.json', before, '{"scripts":{}}')), ['check-weakened']);
+  assert.deepEqual(codes(change('package.json', before, before.replace('1.0.0', '1.0.1'))), []);
+
+  const ci = 'steps:\n  - name: Test\n    run: npm test\n  - run: npm run lint\n';
+  const workflow = (after: string | null) => codes(change('.github/workflows/ci.yml', ci, after));
+  assert.deepEqual(workflow(null), ['check-weakened']);
+  assert.deepEqual(workflow(ci.replace('  - run: npm run lint\n', '')), ['check-weakened']);
+  assert.deepEqual(workflow(`${ci}    continue-on-error: true\n`), ['check-weakened']);
+  assert.deepEqual(workflow(`${ci}  - run: npm run test:e2e\n`), ['check-config-changed']);
+  assert.deepEqual(workflow(ci.replace('npm test', 'pnpm test')), ['check-config-changed']);
 });
 
 test('recognises test files, and does not mistake ordinary files for them', () => {

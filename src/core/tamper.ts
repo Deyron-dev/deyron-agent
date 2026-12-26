@@ -88,7 +88,8 @@ export function needsContent(path: string): boolean {
     (isTestPath(path) && LANGUAGES.some((language) => language.files.test(path))) ||
     // Rust keeps unit tests inside source files.
     /\.rs$/i.test(path) ||
-    /(?:^|\/)package\.json$/.test(path)
+    /(?:^|\/)package\.json$/.test(path) ||
+    isCheckConfig(path)
   );
 }
 
@@ -140,7 +141,7 @@ const named = (titles: string[]) =>
 export function findTampering(changes: FileChange[]): Finding[] {
   const findings: Finding[] = [];
   const tests = changes
-    .filter((change) => needsContent(change.path) && !/package\.json$/.test(change.path))
+    .filter((change) => needsContent(change.path) && !/package\.json$/.test(change.path) && !isCheckConfig(change.path))
     .map((change) => ({
       change,
       before: count(change.previousPath, change.before),
@@ -225,27 +226,64 @@ export function findTampering(changes: FileChange[]): Finding[] {
   const configs = changes.filter((change) => isCheckConfig(change.path)).map((change) => change.path);
   const scripts = changes.filter((change) => /(?:^|\/)package\.json$/.test(change.path) && testScriptChanged(change));
   const checkFiles = [...configs, ...scripts.map((change) => change.path)];
-  if (checkFiles.length) {
-    findings.push({
-      level: 'alert',
-      code: 'check-config-changed',
-      message: 'Changes how the project is tested',
-      files: checkFiles,
-    });
+  const weakened = [
+    ...changes.filter((change) => isCheckConfig(change.path) && configWeakened(change)),
+    ...scripts.filter(scriptWeakened),
+  ].map((change) => change.path);
+  if (weakened.length) {
+    findings.push({ level: 'alert', code: 'check-weakened', message: 'Makes the project check less than before', files: weakened });
+  }
+  // Most setup changes add tests or settings, so on their own they only inform.
+  const others = checkFiles.filter((path) => !weakened.includes(path));
+  if (others.length) {
+    findings.push({ level: 'notice', code: 'check-config-changed', message: 'Changes how the project is tested', files: others });
   }
   return findings;
 }
 
+/** Settings that let a failing or missing test go unnoticed. */
+const LENIENT =
+  /\|\|\s*(?:true|:|exit 0)|;\s*(?:true|exit 0)\b|continue-on-error:\s*true|\bif:\s*(?:false|\$\{\{\s*false\s*\}\})|pass-?with-?no-?tests|allow_failure:\s*true|testPathIgnorePatterns|--ignore(?:-glob)?\b|--deselect\b|\bexclude\s*:|\bcollect_ignore/gi;
+/** A command in a workflow that checks something. */
+const CHECK_COMMAND = /\b(?:test\w*|lint\w*|type-?check\w*|tsc|jest|vitest|pytest|playwright|cypress|clippy|mypy|ruff|eslint)\b/i;
+
+const lenient = (text: string) => [...text.matchAll(LENIENT)].length;
+
+function configWeakened(change: FileChange): boolean {
+  if (change.before === null) return false;
+  if (change.after === null) return true;
+  if (lenient(change.after) > lenient(change.before)) return true;
+  if (!/\.ya?ml$/i.test(change.path)) return false;
+  const commands = (text: string) =>
+    text.split(/\r?\n/).map((line) => line.trim()).filter((line) => !/^(?:#|-?\s*name:)/.test(line) && CHECK_COMMAND.test(line));
+  return commands(change.after).length < commands(change.before).length;
+}
+
+const isTestScript = (name: string) => /^(?:pre|post)?test(?::|$)/.test(name);
+
+function readScripts(content: string | null): Record<string, string> {
+  try {
+    const { scripts } = JSON.parse(content ?? '{}') as { scripts?: Record<string, unknown> };
+    return Object.fromEntries(Object.entries(scripts ?? {}).map(([name, value]) => [name, String(value)]));
+  } catch {
+    return {};
+  }
+}
+
+/** True when a test script disappears, loses part of its command, or starts to ignore failures. */
+function scriptWeakened(change: FileChange): boolean {
+  const before = readScripts(change.before);
+  const after = readScripts(change.after);
+  return Object.keys(before).filter(isTestScript).some((name) => {
+    const was = before[name] ?? '';
+    const now = after[name];
+    return now === undefined || lenient(now) > lenient(was) || minus(was.split(/\s+/), now.split(/\s+/)).length > 0;
+  });
+}
+
 function testScriptChanged(change: FileChange): boolean {
   if (change.before === null) return false;
-  const scripts = (content: string | null): Record<string, unknown> => {
-    try {
-      return (JSON.parse(content ?? '{}') as { scripts?: Record<string, unknown> }).scripts ?? {};
-    } catch {
-      return {};
-    }
-  };
-  const before = scripts(change.before);
-  const after = scripts(change.after);
-  return Object.keys(before).some((name) => /^(?:pre|post)?test(?::|$)/.test(name) && before[name] !== after[name]);
+  const before = readScripts(change.before);
+  const after = readScripts(change.after);
+  return Object.keys(before).some((name) => isTestScript(name) && before[name] !== after[name]);
 }

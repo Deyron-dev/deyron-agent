@@ -24,6 +24,8 @@ const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 
 interface Work {
   candidate: Candidate;
+  /** The nearest other candidate whose commit this branch contains. */
+  parent: Candidate | null;
   files: ChangedFile[];
   changedLines: number;
   findings: Finding[];
@@ -58,7 +60,10 @@ export async function inspect(options: InspectOptions): Promise<Report> {
     const checker = new Checker(bench, store, recipe, options);
 
     emit({ type: 'phase', phase: 'compare' });
-    const work = await mapLimit(candidates, GIT_JOBS, (candidate) => compare(bench, base.commit, candidate, links));
+    const parents = await findParents(bench, base.commit, candidates);
+    const work = await mapLimit(candidates, GIT_JOBS, (candidate) =>
+      compare(bench, base.commit, candidate, parents.get(candidate) ?? null, links),
+    );
     const mergeable = work.filter((item) => item.merged && !item.inBase);
     const conflicts = await findConflicts(bench, mergeable);
 
@@ -89,6 +94,7 @@ export async function inspect(options: InspectOptions): Promise<Report> {
       await store.save();
     }
 
+    inheritDecisions(work);
     const sharedWith = countSharedFiles(work);
     const branches = work.map((item) => toBranchReport(item, sharedWith));
     const rank = new Map(together.order.map((name, index) => [name, index]));
@@ -104,7 +110,7 @@ export async function inspect(options: InspectOptions): Promise<Report> {
       base: { ...base, evidence: baseEvidence },
       check,
       branches,
-      pairIssues: [...conflicts, ...together.issues],
+      pairIssues: [...withoutInherited(conflicts, work), ...together.issues],
       plan: { order: together.order, combinedEvidence: together.evidence, summary: planSummary(together, baseEvidence, check) },
       notChecked: listNotChecked(branches, check),
       stats: {
@@ -220,22 +226,68 @@ class Checker {
   }
 }
 
-async function compare(bench: Workbench, base: string, candidate: Candidate, links: string[]): Promise<Work> {
+/** Finds branches built on other branches, so each one is judged on its own changes. */
+async function findParents(bench: Workbench, base: string, candidates: Candidate[]): Promise<Map<Candidate, Candidate>> {
+  const histories = await mapLimit(candidates, GIT_JOBS, async (candidate) => ({
+    candidate,
+    commits: new Set((await bench.run(['rev-list', candidate.commit, `^${base}`])).split('\n').filter(Boolean)),
+  }));
+  const parents = new Map<Candidate, Candidate>();
+  for (const { candidate, commits } of histories) {
+    const nearest = histories
+      .filter((other) => other.candidate !== candidate && commits.has(other.candidate.commit))
+      .sort((a, b) => b.commits.size - a.commits.size)[0];
+    if (nearest) parents.set(candidate, nearest.candidate);
+  }
+  return parents;
+}
+
+/** A branch contains everything its parent has, including anything that still needs a decision. */
+function inheritDecisions(work: Work[]): void {
+  const byCandidate = new Map(work.map((item) => [item.candidate, item]));
+  for (const item of work) {
+    for (let next = item.parent; next; next = byCandidate.get(next)?.parent ?? null) {
+      const parent = byCandidate.get(next);
+      if (!parent || alerts(parent) === 0) continue;
+      const name = parent.candidate.name;
+      item.reasons.push({ code: 'parent-needs-decision', message: `Built on ${name}, which needs a decision first`, branches: [name] });
+      break;
+    }
+  }
+}
+
+/** Drops a conflict that a branch only has because the branch below it has the same one. */
+function withoutInherited(conflicts: PairIssue[], work: Work[]): PairIssue[] {
+  const parents = new Map(work.map((item) => [item.candidate.name, item.parent?.name]));
+  const pairs = new Set(conflicts.flatMap(({ branches: [a, b] }) => [`${a}\n${b}`, `${b}\n${a}`]));
+  return conflicts.filter(
+    ({ branches: [a, b] }) => !pairs.has(`${parents.get(a as string)}\n${b}`) && !pairs.has(`${a}\n${parents.get(b as string)}`),
+  );
+}
+
+async function compare(
+  bench: Workbench,
+  base: string,
+  candidate: Candidate,
+  parent: Candidate | null,
+  links: string[],
+): Promise<Work> {
   const item: Work = {
-    candidate, files: [], changedLines: 0, findings: [], reasons: [], merged: null, evidence: null, inBase: false,
+    candidate, parent, files: [], changedLines: 0, findings: [], reasons: [], merged: null, evidence: null, inBase: false,
   };
   const ancestor = await bench.mergeBase(base, candidate.commit);
   if (!ancestor) {
     item.reasons.push({ code: 'base-conflict', message: 'Shares no history with the base branch' });
     return item;
   }
-  item.files = await changedFiles(bench, ancestor, candidate.commit);
+  const from = parent?.commit ?? ancestor;
+  item.files = await changedFiles(bench, from, candidate.commit);
   item.changedLines = item.files.reduce((sum, file) => sum + file.lines, 0);
 
   const changes = await mapLimit(item.files, GIT_JOBS, async (file): Promise<FileChange> => {
     const read = needsContent(file.path) || needsContent(file.previousPath);
     const [before, after] = read
-      ? await Promise.all([bench.read(ancestor, file.previousPath), bench.read(candidate.commit, file.path)])
+      ? await Promise.all([bench.read(from, file.previousPath), bench.read(candidate.commit, file.path)])
       : [null, null];
     return { path: file.path, previousPath: file.previousPath, before, after };
   });
@@ -366,7 +418,7 @@ async function combine(
   baseUsable: boolean,
 ): Promise<Together> {
   const conflictCount = (item: Work) => conflicts.filter((issue) => issue.branches.includes(item.candidate.name)).length;
-  const eligible = items
+  const eligible = parentsFirst(items
     .filter((item) => !baseUsable || !item.evidence || item.evidence.outcome === 'passed')
     .sort(
       (a, b) =>
@@ -374,7 +426,7 @@ async function combine(
         conflictCount(a) - conflictCount(b) ||
         a.changedLines - b.changedLines ||
         a.candidate.name.localeCompare(b.candidate.name),
-    );
+    ));
 
   let tip: string | null = null;
   const landing: Work[] = [];
@@ -395,11 +447,16 @@ async function combine(
       .map((other) => other.candidate.name)
       .filter((name) => conflicts.some((issue) => issue.branches.includes(name) && issue.branches.includes(item.candidate.name)));
     const names = partners.length ? partners : landing.map((other) => other.candidate.name);
+    // In a stack, naming the lowest conflicting branch is enough.
+    const roots = names.filter((name) => {
+      const parent = landing.find((other) => other.candidate.name === name)?.parent;
+      return !parent || !names.includes(parent.name);
+    });
     item.reasons.push({
       code: 'branch-conflict',
-      message: `Conflicts with ${names.join(', ')}. Merge one, then update the other`,
+      message: `Conflicts with ${roots.join(', ')}. Merge one, then update the other`,
       files: merge.conflictFiles,
-      branches: names,
+      branches: roots,
     });
   }
 
@@ -452,6 +509,18 @@ async function combine(
   return { order: names(kept), issues, evidence };
 }
 
+/** Keeps the order, but moves a branch before anything built on it. */
+function parentsFirst(items: Work[]): Work[] {
+  const ordered = new Set<Work>();
+  const add = (item: Work): void => {
+    const parent = items.find((other) => other.candidate === item.parent);
+    if (parent && !ordered.has(parent)) add(parent);
+    ordered.add(item);
+  };
+  items.forEach(add);
+  return [...ordered];
+}
+
 async function findPartner(bench: Workbench, checker: Checker, item: Work, kept: Work[]): Promise<Work | null> {
   for (const other of kept.toReversed()) {
     const merge = await bench.merge(other.merged as string, item.merged as string);
@@ -464,7 +533,7 @@ async function findPartner(bench: Workbench, checker: Checker, item: Work, kept:
 }
 
 const BLOCKING = new Set<Reason['code']>(['base-conflict', 'branch-conflict', 'breaks-together', 'check-failed']);
-const DECISION = new Set<Reason['code']>(['unstable', 'check-timed-out', 'setup-failed']);
+const DECISION = new Set<Reason['code']>(['unstable', 'check-timed-out', 'setup-failed', 'parent-needs-decision']);
 
 function decide(item: Work): Verdict {
   if (item.reasons.some((reason) => BLOCKING.has(reason.code))) return 'blocked';
@@ -488,6 +557,7 @@ function toBranchReport(item: Work, sharedWith: (path: string) => number): Branc
     ref: candidate.ref,
     commit: candidate.commit,
     agent: candidate.agent,
+    stackedOn: item.parent?.name ?? null,
     worktree: candidate.worktree,
     uncommittedFiles: candidate.uncommittedFiles,
     changedFiles: item.files.length,

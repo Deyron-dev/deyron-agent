@@ -39,7 +39,7 @@ function renderBranch(branch: BranchReport, paint: (code: number, text: string) 
   const label = LABELS[branch.verdict];
   const agent = branch.agent ? ` by ${branch.agent}` : '';
   const lines = [
-    `${paint(label.color, label.text.padEnd(10))} ${bold(branch.name)}${agent}, ${branch.changedFiles} files, ${branch.changedLines} lines`,
+    `${paint(label.color, label.text.padEnd(10))} ${bold(branch.name)}${agent}, ${branch.changedFiles} files, ${branch.changedLines} lines${branch.stackedOn ? ` on top of ${branch.stackedOn}` : ''}`,
     `           ${branch.summary}`,
   ];
   for (const reason of branch.reasons) {

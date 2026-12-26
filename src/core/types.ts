@@ -45,6 +45,8 @@ export type ReasonCode =
   | 'assertion-always-true'
   | 'fewer-tests-ran'
   | 'check-config-changed'
+  | 'check-weakened'
+  | 'parent-needs-decision'
   | 'dependencies-changed'
   | 'already-in-base';
 
@@ -74,6 +76,8 @@ export interface BranchReport {
   ref: string | null;
   commit: string;
   agent: string | null;
+  /** Another unmerged branch this one is built on. Changes are counted from there. */
+  stackedOn: string | null;
   worktree: string | null;
   uncommittedFiles: number;
   changedFiles: number;

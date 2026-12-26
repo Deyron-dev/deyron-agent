@@ -101,7 +101,8 @@ suite('engine', { concurrency: 3 }, () => {
   test('stops a check that never ends', async (t) => {
     const repo = new TestRepo(t, { 'check.js': '' });
     repo.branch('stuck', { 'check.js': 'setInterval(() => {}, 1000);\n' });
-    const found = branch(await run(repo, { check: 'node check.js', timeoutMs: 2500 }), 'stuck');
+    // The base must finish within this limit too, even on a busy computer.
+    const found = branch(await run(repo, { check: 'node check.js', timeoutMs: 10_000 }), 'stuck');
     assert.equal(found.evidence?.outcome, 'timed-out');
     assert.equal(found.verdict, 'needs-decision');
   });
@@ -112,5 +113,24 @@ suite('engine', { concurrency: 3 }, () => {
     const report = await run(repo, { check: undefined });
     assert.equal(branch(report, 'a').verdict, 'unverified');
     assert.equal(report.stats.checkRuns, 0);
+  });
+
+  test('judges a stacked branch on its own changes, but keeps what it inherits', async (t) => {
+    const repo = new TestRepo(t, PROJECT);
+    repo.branch('claude/one', { 'total.test.js': null, 'price.js': source('price.js').replace('/ 10', '/ 5') });
+    repo.git('switch', '--quiet', '-c', 'claude/a-two', 'claude/one');
+    repo.commit({ 'two.js': 'export {};\n' });
+    repo.git('switch', '--quiet', 'main');
+    repo.branch('codex/other', { 'price.js': source('price.js').replace('/ 10', '/ 20') });
+
+    const report = await run(repo);
+    const top = branch(report, 'claude/a-two');
+    assert.equal(top.stackedOn, 'claude/one');
+    assert.equal(top.changedFiles, 1);
+    assert.deepEqual(top.findings.filter((item) => item.code === 'tests-removed'), []);
+    assert.equal(branch(report, 'claude/one').findings.some((item) => item.code === 'tests-removed'), true);
+    assert.ok(top.reasons.some((item) => item.code === 'parent-needs-decision'));
+    assert.notEqual(top.verdict, 'checked');
+    assert.deepEqual(report.pairIssues.map((item) => item.branches), [['claude/one', 'codex/other']]);
   });
 });
