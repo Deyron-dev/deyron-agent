@@ -73,11 +73,18 @@ test('refuses to charge nothing', () => {
 `,
 };
 
+/** Points at one line of the code. Written by hand for the demo, like `plainWords`. */
+export interface CodeNote {
+  line: string;
+  text: string;
+}
+
 export interface SampleBranch {
   name: string;
   task: string;
   /** Written by hand for the demo. DEYRON itself does not produce this text. */
   plainWords: string;
+  notes: CodeNote[];
   files: Files;
 }
 
@@ -86,7 +93,8 @@ export const BRANCHES: SampleBranch[] = [
   {
     name: 'prices-in-cents',
     task: 'Store prices in cents to avoid rounding errors',
-    plainWords: 'The shop now adds up money in cents. Existing callers and tests were updated with it.',
+    plainWords: 'The shop now adds up money in cents. This branch updated the code and the test that relied on dollars.',
+    notes: [{ line: 'Math.round(item.price * 100)', text: 'Totals are now 100 times larger' }],
     files: {
       'src/cart.js': `// Returns cents.
 export function subtotal(items) {
@@ -105,7 +113,8 @@ export function subtotal(items) {
     name: 'free-shipping',
     task: 'Free shipping on orders of $50 or more',
     plainWords:
-      'This branch expects dollars. Another branch switched totals to cents, so a $20 order becomes 2000 and always ships free. Git sees no conflict, because the two branches edit different files.',
+      'This branch gives free shipping from $50, counted in dollars. The other branch switched totals to cents, so a $20 order becomes 2000 and ships free. Git sees no conflict, because they edit different files.',
+    notes: [{ line: 'subtotal(items) >= FREE_FROM', text: 'Expects dollars. In cents, $20 is 2000' }],
     files: {
       'src/shipping.js': `import { subtotal } from './cart.js';
 
@@ -130,7 +139,8 @@ test('a $60 order ships free', () => {
   {
     name: 'order-receipts',
     task: 'Add receipt lines to the checkout result',
-    plainWords: 'Adds a receipt without disturbing the other work that is ready.',
+    plainWords: 'Adds a receipt to the checkout. It works with the switch to cents, because it does no price sums itself.',
+    notes: [{ line: 'return { total, receipt', text: 'coupon-codes changes this line too' }],
     files: {
       'src/checkout.js': `import { subtotal } from './cart.js';
 import { formatPrice } from './money.js';
@@ -154,7 +164,8 @@ test('lists each item on the receipt', () => {
     name: 'coupon-codes',
     task: 'Let customers use a 10% coupon code',
     plainWords:
-      'Both branches rewrote the same lines of the checkout. Each one merges with main on its own, so the clash only appears once the first one is in.',
+      'Both branches rewrote the end of the checkout: one adds a discount, the other a receipt. Someone has to combine the two by hand.',
+    notes: [{ line: 'return { total, discount', text: 'order-receipts changes this line too' }],
     files: {
       'src/checkout.js': `import { subtotal } from './cart.js';
 import { formatPrice } from './money.js';
@@ -185,6 +196,7 @@ test('an unknown code changes nothing', () => {
     task: 'Tidy up the payment code',
     plainWords:
       'The tidy-up dropped the declined-card rule and deleted the test that would have caught it. The tests that are left still pass. Only a person can say whether that was intended.',
+    notes: [{ line: 'if (card.declined)', text: 'Declined cards are no longer refused' }, { line: "test('refuses a declined card'", text: 'The test that would have failed' }],
     files: {
       'src/payments.js': `export function charge(card, amount) {
   if (amount <= 0) throw new Error('Nothing to charge');

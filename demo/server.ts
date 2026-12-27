@@ -19,6 +19,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/about.html': ['about.html', 'text/html'],
   '/feedback.html': ['feedback.html', 'text/html'],
   '/style.css': ['style.css', 'text/css'],
+  '/explain.js': ['explain.js', 'text/javascript'],
   '/demo.js': ['demo.js', 'text/javascript'],
   '/feedback.js': ['feedback.js', 'text/javascript'],
   '/recording.js': ['recording.js', 'text/javascript'],

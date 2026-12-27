@@ -4,27 +4,30 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="What DEYRON Agent does, what it does not do, and what has been tested so far.">
-  <title>What is DEYRON Agent?</title>
+  <title>How DEYRON Agent works</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="bar">
     <div class="wrap">
-      <a class="brand" href="index.html">DEYRON</a>
-      <a class="small end" href="index.html">See the demo</a>
+      <a class="brand" href="index.html"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="5.5" r="2.2"/><circle cx="5.5" cy="18.5" r="2.2"/><circle cx="18.5" cy="12" r="2.2"/><path d="M7.7 5.8c5 .5 4.3 6.2 8.6 6.2m-8.6 6.2c5-.5 4.3-6.2 8.6-6.2"/></svg>DEYRON Agent</a>
+      <nav aria-label="Pages">
+        <a href="index.html">Demo</a>
+        <a href="about.html" aria-current="page">How it works</a>
+      </nav>
     </div>
   </header>
 
   <main class="wrap article">
-    <h1>Know what to merge when AI agents write the code</h1>
-    <p class="lead">DEYRON Agent tests AI-written branches on your own computer, alone and together. It shows which are ready for your review, which clash, and which need a decision from you.</p>
+    <h1>How DEYRON Agent works</h1>
+    <p class="lead">DEYRON Agent tests AI-written branches on your own computer, alone and together. It shows which are ready for your review, which clash, and which need a decision from you. It is for developers who have several AI coding agents working at once.</p>
 
     <section>
       <h2>The problem</h2>
       <div>
         <p>AI coding agents can finish several pieces of work at the same time. Each one usually tests only its own branch and reports that it passes.</p>
-        <p>Agents working in separate branches usually do not see each other's changes. Two branches can both pass and still break each other, or an agent can pass by removing the test that would have failed. You find out while merging, or later.</p>
+        <p>Agents working in separate branches usually do not see each other’s changes. Two branches can both pass and still break each other, or an agent can pass by removing the test that would have failed. You find out while merging, or later.</p>
       </div>
     </section>
 
@@ -35,6 +38,27 @@
         <div><dt>Tests branches together</dt><dd>It merges them in a temporary copy, finds the ones that clash, and names the pair.</dd></div>
         <div><dt>Notices weakened tests</dt><dd>It tells you when a branch removes, skips or loosens tests.</dd></div>
         <div><dt>Suggests an order</dt><dd>It lists what to merge first and what has to wait.</dd></div>
+      </dl>
+    </section>
+
+    <section>
+      <h2>Step by step</h2>
+      <dl class="facts">
+        <div><dt>1. Compare the branches</dt><dd>Reads what each branch changed. Looks for edits to the same lines, and for removed or weakened tests.</dd></div>
+        <div><dt>2. Test main first</dt><dd>Runs your tests on main. If main is already broken, no branch can be judged fairly.</dd></div>
+        <div><dt>3. Test each one alone</dt><dd>Merges each branch with main in a temporary copy and runs the same tests.</dd></div>
+        <div><dt>4. Test them together</dt><dd>Merges the branches that passed. If tests now fail, it finds which branches clash.</dd></div>
+        <div><dt>5. Sort the results</dt><dd>Gives every branch a status, and suggests an order for merging.</dd></div>
+      </dl>
+    </section>
+
+    <section>
+      <h2>What the results mean</h2>
+      <dl class="facts">
+        <div><dt>Ready to review</dt><dd>Its tests pass, alone and with the others. Read the code, then merge it.</dd></div>
+        <div><dt>Your call</dt><dd>Something makes the result less certain, such as a deleted test. A person has to decide.</dd></div>
+        <div><dt>Blocked</dt><dd>Merging it now would cause a problem. This does not mean that DEYRON failed.</dd></div>
+        <div><dt>Not verified</dt><dd>There is not enough evidence to say anything about it.</dd></div>
       </dl>
     </section>
 

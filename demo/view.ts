@@ -1,12 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { EngineEvent, Evidence, Finding, Report, Verdict } from '../src/core/index.ts';
-import { BRANCHES, CHECK, type SampleProject } from './sample.ts';
+import type { EngineEvent, Evidence, Finding, PairIssue, Reason, Report, Verdict } from '../src/core/index.ts';
+import { BRANCHES, CHECK, type CodeNote, type SampleProject } from './sample.ts';
 
 /** What the page needs, without local paths or raw output. */
 export interface SampleView {
   check: string;
-  branches: Array<{ name: string; task: string; plainWords: string; files: string[]; lines: number; diff: string }>;
+  branches: Array<{ name: string; task: string; plainWords: string; notes: CodeNote[]; files: string[]; lines: number; diff: string }>;
 }
 
 export interface ReportView {
@@ -14,17 +14,20 @@ export interface ReportView {
     name: string;
     verdict: Verdict;
     summary: string;
-    reasons: string[];
-    findings: Array<Pick<Finding, 'level' | 'message' | 'files'>>;
+    reasons: Reason[];
+    findings: Array<Pick<Finding, 'level' | 'code' | 'message' | 'files'>>;
     /** Names of tests that failed once this branch was combined with others. */
     failedTogether: string[];
-    /** Branches this one clashes with. */
-    partners: string[];
+    /** Every pair problem this branch is part of, including those that make another branch wait. */
+    clashes: Array<{ kind: PairIssue['kind']; with: string[] }>;
     outcome: string | null;
     tests: number | null;
   }>;
+  base: { name: string; outcome: string | null; tests: number | null };
+  conflicts: number;
   order: string[];
   planSummary: string;
+  combinedOutcome: string | null;
   combinedTests: number | null;
   notChecked: string[];
   runs: number;
@@ -44,7 +47,7 @@ export interface Recording {
 
 export async function describeSample(project: SampleProject): Promise<SampleView> {
   const branches = await Promise.all(
-    BRANCHES.map(async ({ name, task, plainWords }) => {
+    BRANCHES.map(async ({ name, task, plainWords, notes }) => {
       const range = [`main...${name}`, '--'];
       const [numbers, diff] = await Promise.all([
         project.git('diff', '--numstat', ...range),
@@ -55,6 +58,7 @@ export async function describeSample(project: SampleProject): Promise<SampleView
         name,
         task,
         plainWords,
+        notes,
         files: rows.map((row) => row[2] ?? ''),
         lines: rows.reduce((sum, row) => sum + Number(row[0]) + Number(row[1]), 0),
         diff,
@@ -71,15 +75,24 @@ export async function toView(project: SampleProject, report: Report): Promise<Re
       name: branch.name,
       verdict: branch.verdict,
       summary: branch.summary,
-      reasons: branch.reasons.map((reason) => reason.message + (reason.files?.length ? ` (${reason.files.join(', ')})` : '')),
-      findings: branch.findings.map(({ level, message, files }) => ({ level, message, files })),
+      reasons: branch.reasons,
+      findings: branch.findings.map(({ level, code, message, files }) => ({ level, code, message, files })),
       failedTogether: branch.reasons.some((reason) => reason.code === 'breaks-together') ? failures : [],
-      partners: branch.reasons.flatMap((reason) => reason.branches ?? []),
+      clashes: report.pairIssues
+        .filter((issue) => issue.branches.includes(branch.name))
+        .map((issue) => ({ kind: issue.kind, with: issue.branches.filter((name) => name !== branch.name) })),
       outcome: branch.evidence?.outcome ?? null,
       tests: branch.evidence?.tests?.executed ?? null,
     })),
+    base: {
+      name: report.base.name,
+      outcome: report.base.evidence?.outcome ?? null,
+      tests: report.base.evidence?.tests?.executed ?? null,
+    },
+    conflicts: report.pairIssues.filter((issue) => issue.kind === 'conflict').length,
     order: report.plan.order,
     planSummary: report.plan.summary,
+    combinedOutcome: report.plan.combinedEvidence?.outcome ?? null,
     combinedTests: report.plan.combinedEvidence?.tests?.executed ?? null,
     notChecked: report.notChecked,
     runs: report.stats.checkRuns,

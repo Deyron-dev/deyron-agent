@@ -5,7 +5,7 @@ The demo takes under two minutes. It runs the real prototype on a small sample s
 ## Before the call
 
 1. Double-click `demo/start-demo.cmd`, or run `npm run demo`. Your browser opens.
-2. Click **Check all five** once to make sure it works, then reload the page.
+2. Click **Check five sample branches** once to make sure it works, then reload the page.
 3. Close other programs that use a lot of the computer. The check takes about 5 to 15 seconds.
 4. If you share your screen, share only the demo tab. The notes page must stay private.
 
@@ -15,11 +15,11 @@ It works without internet. Needs Node 24 or newer and Git.
 
 | Time | Do | Say |
 |---|---|---|
-| 0:00 | Show the first screen | "This is a small sample shop. Imagine five AI agents each finished one task. I staged these branches for the demo. Which would you merge?" Wait a few seconds. |
-| 0:20 | Click **Check all five** | "It runs the project's own tests on each branch, then merges them in a temporary copy and runs the tests again." |
-| 0:40 | Results appear, `free-shipping` is open | "All five pass alone. This one fails with another branch. One counts in dollars, the other in cents, so a $20 order would ship free. Git shows no conflict." |
-| 1:05 | Click `simplify-payments` | "This one passes, but it removed the test for declined cards. It asks a person to decide." |
-| 1:20 | Click `coupon-codes` | "This one edits the same lines as another branch." |
+| 0:00 | Show the first screen | "DEYRON is for developers who have several AI agents working at once. It tests their branches alone and together, and shows what is ready to review. This is a small sample shop, and I staged its five branches for the demo." |
+| 0:20 | Click **Check five sample branches** | "It is running the shop's own tests now. First on main, then on each branch, then with the branches merged." Point to each step as it lights up. |
+| 0:40 | Results appear, `free-shipping` is open | "All five pass alone. Blocked does not mean DEYRON failed: this branch breaks when it meets another one. One counts in dollars, the other in cents, so a $20 order would ship free. Git shows no conflict." |
+| 1:05 | Click `simplify-payments` | "This one passes, but it removed the test for declined cards. So a person decides." |
+| 1:20 | Click `coupon-codes` | "This one edits the same lines as another branch. It says what to do next." |
 | 1:30 | Point to **What to do next**, then scroll to **What this did not check** | "It suggests an order, and lists what it did not check. Passing tests do not prove the code is correct." |
 | 1:45 | Stop | Say nothing. Let them react. |
 

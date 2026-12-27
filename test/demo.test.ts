@@ -4,10 +4,11 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test, { type TestContext } from 'node:test';
 import { createSample } from '../demo/sample.ts';
 import { checkSample, createDemoServer, listen } from '../demo/server.ts';
-import { describeSample, type Message, type Recording } from '../demo/view.ts';
+import { describeSample, type Message, type Recording, type ReportView } from '../demo/view.ts';
 
 const EXPECTED: Record<string, string> = {
   'prices-in-cents': 'checked',
@@ -51,6 +52,67 @@ test('the saved recording tells the same story and holds no local paths', async 
   assert.doesNotMatch(text, /[A-Za-z]:\\\\|\/Users\/|\/home\/|\/tmp\//);
 });
 
+interface Explained { title: string; why: string; next: string[]; checks: Array<{ state: string; label: string }> }
+
+test('every result says why it happened and what to do next', async () => {
+  await import(pathToFileURL(join(import.meta.dirname, '..', 'demo', 'page', 'explain.js')).href);
+  const { explain, EXPLANATIONS, DECIDING } = (globalThis as unknown as {
+    DEYRON: {
+      explain(branch: ReportView['branches'][number], report: ReportView): Explained;
+      EXPLANATIONS: Record<string, unknown>;
+      DECIDING: Record<string, string[]>;
+    };
+  }).DEYRON;
+
+  // Any code the engine can decide with needs an explanation. This one only informs.
+  const types = await readFile(join(import.meta.dirname, '..', 'src', 'core', 'types.ts'), 'utf8');
+  const codes = [.../ReasonCode =([^;]+);/.exec(types)![1]!.matchAll(/'([^']+)'/g)].map((match) => match[1] as string);
+  const expected = codes.filter((code) => code !== 'check-config-changed').sort();
+  assert.ok(expected.length > 15);
+  assert.deepEqual(Object.keys(EXPLANATIONS).sort(), expected);
+  assert.deepEqual(Object.values(DECIDING).flat().sort(), expected);
+
+  const last = (await readRecording()).recording.messages.at(-1);
+  assert.equal(last?.type, 'report');
+  if (last?.type !== 'report') return;
+  const titles = last.report.branches.map((branch) => {
+    const { title, why, next, checks } = explain(branch, last.report);
+    assert.ok(why.length > 40 && next.length > 0 && checks.length === 5, branch.name);
+    assert.equal(checks.some((check) => check.state === 'fail'), branch.verdict === 'blocked', branch.name);
+    assert.doesNotMatch([title, why, ...next].join(' '), /undefined|\bsafe\b|\bcorrect\b|guarantee/i);
+    return [branch.name, title];
+  });
+  assert.deepEqual(Object.fromEntries(titles), {
+    'prices-in-cents': 'Passes alone and with the others',
+    'order-receipts': 'Passes alone and with the others',
+    'simplify-payments': 'Passes, but it removed tests',
+    'free-shipping': 'Breaks when merged with prices-in-cents',
+    'coupon-codes': 'Edits the same lines as order-receipts',
+  });
+});
+
+test('explanations hold up for results the sample does not show', async () => {
+  const { explain } = (globalThis as unknown as { DEYRON: { explain(branch: unknown, report: unknown): Explained } }).DEYRON;
+  const branch = { name: 'a', verdict: 'blocked', summary: '', reasons: [], findings: [], clashes: [], failedTogether: [], outcome: null, tests: null };
+  const report = { branches: [branch], order: [], combinedTests: null, combinedOutcome: null };
+  const result = (changes: object) => explain({ ...branch, ...changes }, report);
+
+  assert.match(result({ reasons: [{ code: 'base-conflict', message: '', files: ['x.js'] }] }).why, /changed the same lines/);
+  assert.match(result({ reasons: [{ code: 'base-conflict', message: '' }] }).why, /no shared history/);
+  const failed = result({ outcome: 'failed', reasons: [{ code: 'check-failed', message: '' }] });
+  assert.equal(failed.title, 'Its own tests fail');
+  assert.equal(failed.checks[1]?.state, 'fail');
+  const packages = result({
+    verdict: 'needs-decision', outcome: 'passed', findings: [{ level: 'alert', code: 'dependencies-changed', message: '', files: [] }],
+  });
+  assert.equal(packages.checks[4]?.label, 'Changed packages');
+  assert.equal(result({ verdict: 'unverified', reasons: [{ code: 'base-unhealthy', message: '' }] }).title, 'Main has to be fixed first');
+  // A branch that passed alone must not claim it was tested with others when that never ran.
+  const alone = explain({ ...branch, verdict: 'checked', outcome: 'passed' }, { ...report, order: ['a', 'b'] });
+  assert.equal(alone.title, 'Passes its tests');
+  assert.doesNotMatch(alone.why, /merged as well/);
+});
+
 async function startServer(t: TestContext): Promise<{ url: string; file: string }> {
   const dir = await mkdtemp(join(tmpdir(), 'deyron-test-'));
   const file = join(dir, 'notes', 'interviews.json');
@@ -73,7 +135,9 @@ test('interviews are saved, changed and deleted', async (t) => {
   await Promise.all([put(url, { id: 'a', why: 'första 测试' }), put(url, { id: 'b' }), put(url, { id: 'c' })]);
   await put(url, { id: 'b', frequency: 'Never' });
   await fetch(`${url}/api/feedback/c`, { method: 'DELETE' });
-  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), [{ id: 'a', why: 'första 测试' }, { id: 'b', frequency: 'Never' }]);
+  // Saves sent together can arrive in any order.
+  const saved = (JSON.parse(await readFile(file, 'utf8')) as Array<{ id: string }>).sort((x, y) => x.id.localeCompare(y.id));
+  assert.deepEqual(saved, [{ id: 'a', why: 'första 测试' }, { id: 'b', frequency: 'Never' }]);
   assert.equal((await put(url, { id: 'd', why: 5 })).status, 500);
   assert.equal((await put(url, { why: 'no id' })).status, 500);
 });
