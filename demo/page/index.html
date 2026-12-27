@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A two-minute demo of DEYRON Agent on a sample project.">
+  <title>DEYRON demo</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="wrap">
+      <a class="brand" href="index.html">DEYRON</a>
+      <span class="small muted" id="mode">Sample shop project. Its branches were staged for this demo.</span>
+      <a class="small end" href="about.html">What is DEYRON?</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="intro">
+      <div>
+        <h1 id="headline">Five branches. Which would you merge?</h1>
+        <p id="status" role="status">Imagine five AI agents just finished, each working alone.</p>
+      </div>
+      <div class="actions">
+        <button class="btn primary" id="check" type="button">Check all five</button>
+        <button class="btn" id="replay" type="button" hidden>Play recorded run</button>
+      </div>
+    </div>
+
+    <p class="problem" id="problem" role="alert" hidden></p>
+
+    <div class="stage">
+      <div class="column">
+        <div class="panel">
+          <table class="branches">
+            <thead>
+              <tr><th scope="col">Branch</th><th scope="col">Tests on its own</th><th scope="col">With the others</th></tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <div class="after" id="after" hidden>
+          <section class="panel">
+            <h2>What to do next</h2>
+            <ol class="steps" id="steps"></ol>
+            <p class="small muted" id="combined"></p>
+          </section>
+          <section class="panel">
+            <h2>What this did not check</h2>
+            <ul class="plain-list" id="not-checked"></ul>
+          </section>
+        </div>
+      </div>
+      <section class="panel detail" id="detail" aria-label="Selected branch"></section>
+    </div>
+
+    <noscript><p class="problem">This demo needs JavaScript.</p></noscript>
+  </main>
+
+  <script src="recording.js"></script>
+  <script src="demo.js"></script>
+</body>
+</html>

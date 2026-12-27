@@ -21,6 +21,18 @@ options.
 - Your branches and files are not changed. Results are saved in `.git/deyron`.
 - A passing check does not mean the code is correct. Every report lists what was not checked.
 
+## Demo
+
+Double-click `demo/start-demo.cmd`, or run:
+
+```
+npm run demo
+```
+
+It runs the real checks on a staged sample project. See the [demo guide](docs/demo-guide.md)
+and the [interview script](docs/interview-script.md). Interview notes are saved in
+`feedback/`, which Git ignores.
+
 ## Test
 
 ```

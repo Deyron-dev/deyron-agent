@@ -71,6 +71,8 @@ repositories, so the true false-alarm rate on new ones is unknown.
 
 - The check runs agent-written code with your permissions. There is no sandbox.
 - Linked folders such as `node_modules` are shared, so a check can write into them.
+- If Windows refuses to start a program ("Access is denied"), it can be reported as a
+  failed test. This was seen while building the demo.
 - One base branch per run. A pull request that targets another branch is compared
   with the wrong one unless `--base` is set.
 - A stack is only recognised while the upper branch contains the lower one's latest commit.

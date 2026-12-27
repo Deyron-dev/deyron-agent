@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="What DEYRON Agent does, what it does not do, and what has been tested so far.">
+  <title>What is DEYRON Agent?</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="wrap">
+      <a class="brand" href="index.html">DEYRON</a>
+      <a class="small end" href="index.html">See the demo</a>
+    </div>
+  </header>
+
+  <main class="wrap article">
+    <h1>Know what to merge when AI agents write the code</h1>
+    <p class="lead">DEYRON Agent tests AI-written branches on your own computer, alone and together. It shows which are ready for your review, which clash, and which need a decision from you.</p>
+
+    <section>
+      <h2>The problem</h2>
+      <div>
+        <p>AI coding agents can finish several pieces of work at the same time. Each one usually tests only its own branch and reports that it passes.</p>
+        <p>Agents working in separate branches usually do not see each other's changes. Two branches can both pass and still break each other, or an agent can pass by removing the test that would have failed. You find out while merging, or later.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2>What DEYRON does</h2>
+      <dl class="facts">
+        <div><dt>Runs your tests itself</dt><dd>It does not rely on an agent saying the tests passed.</dd></div>
+        <div><dt>Tests branches together</dt><dd>It merges them in a temporary copy, finds the ones that clash, and names the pair.</dd></div>
+        <div><dt>Notices weakened tests</dt><dd>It tells you when a branch removes, skips or loosens tests.</dd></div>
+        <div><dt>Suggests an order</dt><dd>It lists what to merge first and what has to wait.</dd></div>
+      </dl>
+    </section>
+
+    <section>
+      <h2>What you gain</h2>
+      <ul class="bullets">
+        <li>You find clashes before you merge, not after.</li>
+        <li>You start with the branches and files that need a person.</li>
+        <li>Your code stays on your computer, and your branches are not changed.</li>
+        <li>It works with any agent, because it only looks at Git branches.</li>
+        <li>It is free and open source under the MIT license.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>What it does not do</h2>
+      <ul class="bullets">
+        <li>It does not prove that code is correct. It is only as thorough as your own tests, and every report lists what was not checked.</li>
+        <li>It does not replace your review, and it never merges anything.</li>
+        <li>It runs the branches' code with your permissions, without a sandbox. Use it only on code you would run yourself.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>What we have seen so far</h2>
+      <div>
+        <p>We gave five AI agents ordinary tasks on one project. All five reported passing tests. Three branches could be merged together. One conflicted with another, and one had a test that failed and then passed.</p>
+        <p>We also looked at 29 open agent pull requests in five public projects. In three of the projects, pull requests conflicted with each other although GitHub showed each one as ready to merge.</p>
+        <p>These are small tests on hand-picked projects. We have not yet found a real case of branches that merge without conflicts but fail together, or of an agent weakening tests. The demo shows both with staged examples.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2>Where it stands</h2>
+      <p>DEYRON Agent is an early prototype, tested only on Windows. It runs from the command line and needs Node 24 or newer and Git. The demo page shows what a visual version could look like.</p>
+    </section>
+  </main>
+</body>
+</html>
