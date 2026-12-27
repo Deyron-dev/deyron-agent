@@ -59,7 +59,7 @@ function stageResult(index) {
   const broken = count((branch) => branch.reasons.some((reason) => reason.code === 'breaks-together'));
   return [
     `${plural(report.conflicts, 'pair')} with shared edits, ${weakened} with weaker tests`,
-    report.base.outcome === 'passed' ? `Main passes${report.base.tests === null ? '' : ` ${plural(report.base.tests, 'test')}`}` : 'Main does not pass',
+    report.base.outcome === 'passed' ? `Main passes${report.base.tests === null ? '' : ` ${plural(report.base.tests, 'test')}`}` : report.base.outcome === 'could-not-run' ? 'Main could not be tested' : 'Main does not pass',
     `${count((branch) => branch.outcome === 'passed')} of ${report.branches.length} pass alone`,
     broken ? `${plural(broken, 'hidden clash', 'hidden clashes')} found` : report.combinedOutcome === 'passed' ? 'They pass together' : 'Not run',
     `${count((branch) => branch.verdict === 'checked')} of ${report.branches.length} ready to review`,
@@ -90,7 +90,7 @@ function aloneCell(name) {
   if (!outcome) return el('span', { class: 'cell muted' }, 'Not run');
   if (outcome === 'running') return el('span', { class: 'cell working' }, icon('running', 'spin'), 'Running');
   if (outcome === 'passed') return el('span', { class: 'cell pass' }, icon('check'), tests ? `${tests} passed` : 'Passed');
-  return el('span', { class: 'cell fail' }, icon('cross'), { failed: 'Failed', unstable: 'Mixed results' }[outcome] ?? 'Did not finish');
+  return el('span', { class: 'cell fail' }, icon('cross'), { failed: 'Failed', unstable: 'Mixed results', 'could-not-run': 'Could not run' }[outcome] ?? 'Did not finish');
 }
 
 function togetherCell(name) {
@@ -101,6 +101,7 @@ function togetherCell(name) {
   const has = (code) => result.reasons.some((reason) => reason.code === code);
   if (has('breaks-together')) return el('span', { class: 'cell fail' }, icon('cross'), 'Tests fail');
   if (has('branch-conflict')) return el('span', { class: 'cell fail' }, icon('cross'), 'Shared edits');
+  if (has('together-uncertain')) return el('span', { class: 'cell muted' }, 'Unclear');
   if (state.report.order.includes(name) && state.report.combinedOutcome === 'passed') return el('span', { class: 'cell pass' }, icon('check'), 'Passes');
   return el('span', { class: 'cell muted' }, 'Not run');
 }

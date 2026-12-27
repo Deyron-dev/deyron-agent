@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import type { Evidence } from './types.ts';
 
-const STORE_VERSION = 1;
+const STORE_VERSION = 2;
 const KEEP_RESULTS = 500;
 
 interface LastChecked {
@@ -26,10 +27,12 @@ export interface Recipe {
   setup: string | null;
   links: string[];
   linkState: string;
+  /** Changes when a variable that the user passes on gets another value. */
+  variables: string;
 }
 
 export function evidenceKey(tree: string, recipe: Recipe): string {
-  const parts = [tree, recipe.check, recipe.setup, recipe.links, recipe.linkState, process.platform, process.arch, process.version];
+  const parts = [tree, recipe.check, recipe.setup, recipe.links, recipe.linkState, recipe.variables, process.platform, process.arch, process.version];
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
@@ -51,9 +54,16 @@ export async function describeLinks(root: string, links: string[]): Promise<stri
   return states.join('|');
 }
 
+const LOCK_WAIT_MS = 10_000;
+const LOCK_STALE_MS = 30_000;
+
 export class EvidenceStore {
   private readonly file: string;
   private data: StoreFile;
+  /** What this run adds. Saving puts it on top of what other runs saved meanwhile. */
+  private readonly added: StoreFile = { version: STORE_VERSION, results: {}, branches: {} };
+  private unsaved = false;
+  private queue: Promise<void> = Promise.resolve();
 
   private constructor(file: string, data: StoreFile) {
     this.file = file;
@@ -62,14 +72,7 @@ export class EvidenceStore {
 
   static async open(dir: string): Promise<EvidenceStore> {
     const file = join(dir, 'evidence.json');
-    const empty: StoreFile = { version: STORE_VERSION, results: {}, branches: {} };
-    try {
-      const data = JSON.parse(await readFile(file, 'utf8')) as StoreFile;
-      return new EvidenceStore(file, data.version === STORE_VERSION && data.results && data.branches ? data : empty);
-    } catch {
-      // Missing or damaged evidence means "not checked", which is the safe reading.
-      return new EvidenceStore(file, empty);
-    }
+    return new EvidenceStore(file, await read(file));
   }
 
   get(key: string): Evidence | null {
@@ -81,25 +84,102 @@ export class EvidenceStore {
   }
 
   put(evidence: Evidence): void {
-    this.data.results[evidence.key] = evidence;
+    this.data.results[evidence.key] = this.added.results[evidence.key] = evidence;
+    this.unsaved = true;
   }
 
   noteBranch(branch: string, entry: LastChecked): void {
-    this.data.branches[branch] = entry;
+    this.data.branches[branch] = this.added.branches[branch] = entry;
+    this.unsaved = true;
   }
 
-  async save(): Promise<void> {
-    const newest = Object.entries(this.data.results)
+  /** Saves what is new. Several saves at once, also from other programs, keep all results. */
+  save(): Promise<void> {
+    const next = this.queue.then(async () => {
+      if (!this.unsaved) return;
+      this.unsaved = false;
+      try {
+        await mkdir(dirname(this.file), { recursive: true });
+        await withLock(`${this.file}.lock`, () => this.write());
+      } catch (error) {
+        this.unsaved = true;
+        throw error;
+      }
+    });
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  private async write(): Promise<void> {
+    await keepOlderVersion(this.file);
+    const disk = await read(this.file);
+    const results = Object.entries({ ...disk.results, ...this.added.results })
       .sort(([, a], [, b]) => b.ranAt.localeCompare(a.ranAt))
       .slice(0, KEEP_RESULTS);
-    this.data.results = Object.fromEntries(newest);
-    await mkdir(join(this.file, '..'), { recursive: true });
+    const data: StoreFile = {
+      version: STORE_VERSION, results: Object.fromEntries(results), branches: { ...disk.branches, ...this.added.branches },
+    };
     const temporary = `${this.file}.${process.pid}.tmp`;
     try {
-      await writeFile(temporary, JSON.stringify(this.data, null, 1));
-      await rename(temporary, this.file);
+      await writeFile(temporary, JSON.stringify(data, null, 1));
+      await replaceFile(temporary, this.file);
     } finally {
       await rm(temporary, { force: true });
     }
+  }
+}
+
+async function read(file: string): Promise<StoreFile> {
+  try {
+    const data = JSON.parse(await readFile(file, 'utf8')) as StoreFile;
+    if (data.version === STORE_VERSION && data.results && data.branches) return data;
+  } catch {
+    // Missing or damaged evidence means "not checked", which is the safe reading.
+  }
+  return { version: STORE_VERSION, results: {}, branches: {} };
+}
+
+/** Older results may contain the mistakes this version fixes. They are set aside, not deleted. */
+async function keepOlderVersion(file: string): Promise<void> {
+  let version: unknown;
+  try {
+    version = (JSON.parse(await readFile(file, 'utf8')) as StoreFile).version;
+  } catch {
+    return;
+  }
+  if (typeof version === 'number' && version !== STORE_VERSION) await replaceFile(file, file.replace(/\.json$/, `-v${version}.json`));
+}
+
+/** Antivirus and other programs on Windows can hold a file for a moment. */
+async function replaceFile(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await rename(from, to);
+    } catch (error) {
+      if (attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      await wait(50);
+    }
+  }
+}
+
+async function withLock(lock: string, task: () => Promise<void>): Promise<void> {
+  const started = Date.now();
+  for (;;) {
+    try {
+      await (await open(lock, 'wx')).close();
+      break;
+    } catch (error) {
+      // Windows reports EPERM while another program is just removing the lock.
+      if (!['EEXIST', 'EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      const age = await stat(lock).then((info) => Date.now() - info.mtimeMs, () => 0);
+      if (age > LOCK_STALE_MS) await rm(lock, { force: true });
+      else if (Date.now() - started > LOCK_WAIT_MS) throw new Error('another DEYRON run is using the results file');
+      else await wait(40);
+    }
+  }
+  try {
+    await task();
+  } finally {
+    await rm(lock, { force: true, maxRetries: 8, retryDelay: 50 });
   }
 }

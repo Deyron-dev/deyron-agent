@@ -1,4 +1,4 @@
-import type { BranchReport, Report, Verdict } from '../core/index.ts';
+import type { BranchReport, Evidence, Report, Verdict } from '../core/index.ts';
 
 const LABELS: Record<Verdict, { text: string; color: number }> = {
   checked: { text: 'CHECKED', color: 32 },
@@ -16,10 +16,13 @@ export function render(report: Report, color: boolean): string {
   lines.push(bold(`${report.branches.length} unmerged branch${report.branches.length === 1 ? '' : 'es'}`) + `, compared with ${report.base.name} (${report.base.commit.slice(0, 8)})`);
   const base = report.base.evidence;
   if (base && base.outcome !== 'passed') {
-    lines.push('', paint(31, `${report.base.name} does not pass its own check (${base.outcome}), so no branch can be judged.`), indent(base.outputTail, 4));
+    const problem = base.outcome === 'could-not-run' ? `The check could not be run on ${report.base.name}` : `${report.base.name} does not pass its own check (${base.outcome})`;
+    lines.push('', paint(31, `${problem}, so no branch can be judged.`), ...(base.problem ? [`    ${base.problem}`] : []), indent(base.outputTail, 4));
   }
   for (const branch of report.branches) lines.push('', ...renderBranch(branch, paint, bold));
 
+  const clashes = report.pairIssues.filter((issue) => issue.kind === 'breaks-together');
+  if (clashes.length) lines.push('', bold('Your choice: these do not work together'), ...clashes.map((issue) => `  ${issue.message}`));
   const otherIssues = report.pairIssues.filter((issue) => issue.kind === 'conflict');
   if (otherIssues.length) {
     lines.push('', bold('Branches that conflict with each other'));
@@ -27,8 +30,15 @@ export function render(report: Report, color: boolean): string {
   }
   if (report.plan.order.length) {
     lines.push('', bold('Suggested order'), ...report.plan.order.map((name, index) => `  ${index + 1}. ${name}`), `  ${report.plan.summary}.`);
+    if (report.plan.caution) lines.push(paint(33, `  ${report.plan.caution}.`));
+    if (report.plan.combinedEvidence) lines.push(`  ${trail(report.plan.combinedEvidence)}`);
   }
   lines.push('', bold('Not checked'), ...report.notChecked.map((item) => `  - ${item}`));
+  if (report.check) {
+    lines.push('', bold('Protection'), `  None: ${report.isolation.message}.`);
+    const { withheld, passed } = report.environment;
+    if (withheld.length) lines.push(`  ${withheld.length} environment variable${withheld.length === 1 ? ' was' : 's were'} not given to the check${passed.length ? `. Given on request: ${passed.join(', ')}` : ''}.`);
+  }
   for (const warning of report.warnings) lines.push('', paint(33, `Warning: ${warning}`));
   const { checkRuns, reusedResults, durationMs } = report.stats;
   lines.push('', `${checkRuns} runs, ${reusedResults} results reused, ${(durationMs / 1000).toFixed(1)}s`);
@@ -51,12 +61,22 @@ function renderBranch(branch: BranchReport, paint: (code: number, text: string) 
     if (finding.message !== branch.summary) lines.push(`           ${mark} ${finding.message}`);
     if (finding.files.length) lines.push(`             ${finding.files.slice(0, 3).join(', ')}`);
   }
+  if (branch.evidence) lines.push(`           ${trail(branch.evidence)}`);
   if (branch.evidence && branch.evidence.outcome !== 'passed') lines.push(indent(lastLines(branch.evidence.outputTail, 12), 13));
   if (branch.attention.length) {
     lines.push('           Look first at:');
     for (const file of branch.attention) lines.push(`             ${file.path} (${file.reasons.join('; ')})`);
   }
   return lines;
+}
+
+/** Exactly what was run, on which commits, so that anyone can repeat it. */
+function trail(evidence: Evidence): string {
+  const { base, branches } = evidence.tested;
+  const what = [base.slice(0, 8), ...branches.map(({ name, commit }) => `${name} ${commit.slice(0, 8)}`)].join(' + ');
+  const tests = evidence.tests ? `${evidence.tests.executed} tests ran` : 'no test count';
+  const tries = evidence.attempts.length > 1 ? `, ${evidence.attempts.length} tries: ${evidence.attempts.map((attempt) => attempt.outcome).join(', ')}` : '';
+  return `Evidence: ${what}; ${evidence.check}; exit ${evidence.exitCode ?? 'none'}, ${tests}${tries}; ${evidence.ranAt.slice(0, 16)}Z${evidence.reused ? ' (stored result)' : ''}`;
 }
 
 const lastLines = (text: string, amount: number) => text.split('\n').slice(-amount).join('\n');

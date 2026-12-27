@@ -84,7 +84,7 @@ suite('evidence', { concurrency: 3 }, () => {
     repo.git('config', 'core.autocrlf', 'false');
     repo.branch('deep', {
       [deep]: 'one\r\ntwo\n',
-      'check.js': `const text = require('fs').readFileSync(${JSON.stringify(deep)}, 'utf8'); process.exit(text === 'one\\r\\ntwo\\n' ? 0 : 1);\n`,
+      'check.js': `require('node:test')('keeps the file', () => require('node:assert').equal(require('fs').readFileSync(${JSON.stringify(deep)}, 'utf8'), 'one\\r\\ntwo\\n'));\n`,
     });
     const report = await run(repo, { check: 'node check.js' });
     assert.equal(report.branches[0]?.verdict, 'checked');

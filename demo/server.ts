@@ -39,7 +39,7 @@ export async function checkSample(project: SampleProject, send: (message: Messag
     signal,
     onEvent: (event) => send({ type: 'event', at: at(), event }),
   });
-  send({ type: 'report', at: at(), report: await toView(project, report) });
+  send({ type: 'report', at: at(), report: toView(report) });
 }
 
 export function createDemoServer(project: SampleProject, feedbackFile = FEEDBACK): Server {

@@ -67,3 +67,10 @@ export const PROJECT: Files = {
 };
 
 export const CHECK = 'node --test';
+
+/**
+ * A check that prints a test summary without starting a test runner, so many cases stay quick.
+ * `body` may set `tests` and `fail`, and use `has(path)`.
+ */
+export const fakeCheck = (body: string): string =>
+  `const fs = require('fs'); const has = (path) => fs.existsSync(path); let tests = 3, fail = 0;\n${body}\nconsole.log('# tests ' + tests + '\\n# fail ' + fail); process.exit(fail ? 1 : 0);\n`;

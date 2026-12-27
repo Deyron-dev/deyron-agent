@@ -124,16 +124,46 @@ const EXPLANATIONS = {
     why: 'Main already contains everything in this branch.',
     next: ['Nothing to merge. You can delete the branch if you no longer need it.'],
   }),
+  'together-uncertain': (x) => ({
+    title: 'Unclear together with the others',
+    why: `It passes alone. The run together with ${x.partners || 'the others'} gave no clear answer, so DEYRON does not blame any branch for it.`,
+    next: ['Look for a test that is slow, or that changes its answer.', AGAIN],
+  }),
+  'base-outdated': () => ({
+    title: 'Passes, but on an old main',
+    why: 'Your copy of main misses newer changes. The tests passed with the old one, which may not be true for the new one.',
+    next: ['Update your main branch.', AGAIN],
+  }),
+  'could-not-run': () => ({
+    title: 'The tests could not run',
+    why: 'The computer, or DEYRON\u2019s temporary copy, got in the way. That says nothing about the code, so the branch was not judged.',
+    next: ['Read the message in the report.', AGAIN],
+  }),
+  'no-tests-ran': () => ({
+    title: 'No tests ran',
+    why: 'The test command finished without an error, but it ran no tests. That proves nothing about the branch.',
+    next: ['Check that the command finds your tests.', AGAIN],
+  }),
+  'tests-unknown': () => ({
+    title: 'No sign that tests ran',
+    why: 'The command finished without an error, but its output shows no test count that DEYRON can read.',
+    next: ['Use a command that prints a test summary.', AGAIN],
+  }),
+  'not-trusted': () => ({
+    title: 'Not run, because it came from a remote',
+    why: 'DEYRON cannot keep code away from the rest of your computer yet, so it does not run code you may not have read.',
+    next: ['Read the code first. If you trust it, check the branch out and run the check again.'],
+  }),
 };
 
 // The first code found decides the text, in the same order of importance as the engine.
 const DECIDING = {
   blocked: ['base-conflict', 'check-failed', 'branch-conflict', 'breaks-together'],
   'needs-decision': [
-    'unstable', 'check-timed-out', 'setup-failed', 'parent-needs-decision', 'tests-removed', 'tests-skipped', 'tests-focused',
+    'unstable', 'check-timed-out', 'setup-failed', 'parent-needs-decision', 'together-uncertain', 'base-outdated', 'tests-removed', 'tests-skipped', 'tests-focused',
     'assertion-always-true', 'check-weakened', 'fewer-tests-ran', 'dependencies-changed',
   ],
-  unverified: ['base-unhealthy', 'no-check', 'already-in-base', 'stale-evidence', 'not-run'],
+  unverified: ['could-not-run', 'no-tests-ran', 'tests-unknown', 'not-trusted', 'base-unhealthy', 'no-check', 'already-in-base', 'stale-evidence', 'not-run'],
 };
 
 /** Why a branch has its status, what to do about it, and the evidence for each check. */
@@ -179,11 +209,12 @@ function checksOf(branch, report, { reason, alerts, notices, inPlan, together, c
   const waiting = (kind) => list(branch.clashes.filter((clash) => clash.kind === kind).flatMap((clash) => clash.with));
   const amount = branch.tests === null ? '' : `${branch.tests} test${branch.tests === 1 ? '' : 's'} passed`;
   const alone = {
-    passed: ['pass', 'Passes its tests alone', amount],
+    passed: branch.tests ? ['pass', 'Passes its tests alone', amount] : ['none', 'No sign that tests ran', ''],
     failed: ['fail', 'Fails its tests alone', ''],
     unstable: ['warn', 'Tests gave mixed results', 'Failed once, then passed'],
     'timed-out': ['warn', 'Tests did not finish', ''],
     'setup-failed': ['warn', 'Setup failed', ''],
+    'could-not-run': ['none', 'Tests could not run', 'A computer problem, not a failure'],
   }[branch.outcome] ?? ['none', 'Tests alone', 'Not run'];
 
   const lines = waiting('conflict');
@@ -198,6 +229,7 @@ function checksOf(branch, report, { reason, alerts, notices, inPlan, together, c
     breaks ? ['fail', `Fails together with ${list(breaks.branches ?? [])}`, branch.failedTogether.map((name) => `Failed test: ${name}`).join('. ')]
       : conflict ? ['none', 'Tests with the others', 'Not possible until the conflict is settled']
       : inPlan && together && companions.length ? ['pass', 'Passes together with the others', broken ? `Without ${broken}, which has to wait` : `With ${list(companions)}`]
+      : reason('together-uncertain') ? ['warn', 'Unclear with the others', 'No branch is blamed']
       : ['none', 'Tests with the others', 'Not run'],
     alerts.length ? ['warn', alerts.every((alert) => alert.code === 'dependencies-changed') ? 'Changed packages' : 'Removed or weakened tests', alerts.map((alert) => alert.message).join('. ')]
       : notices.length ? ['note', 'Test changes to read', notices.map((notice) => notice.message).join('. ')]

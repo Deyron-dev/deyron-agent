@@ -11,6 +11,16 @@ export interface MergeResult {
   conflictFiles: string[];
 }
 
+/** The branch itself prevents its scratch copy from being prepared as asked. */
+export class SetupError extends Error {}
+
+/** Stops early when the options are wrong, because that is not the fault of any branch. */
+export function checkLinks(root: string, links: string[]): void {
+  for (const link of links) {
+    if (!existsSync(linkPaths(root, root, link).source)) throw new Error(`Cannot link "${link}": it does not exist in ${root}`);
+  }
+}
+
 const IDENTITY = ['-c', 'user.name=DEYRON', '-c', 'user.email=deyron@localhost', '-c', 'commit.gpgsign=false'];
 
 /** Settings that change how files are written or read, so scratch copies match the original. */
@@ -32,6 +42,7 @@ export class Workbench {
   private readonly bench: string;
   private readonly settings: Map<string, string>;
   private counter = 0;
+  private keep = false;
 
   private constructor(repo: Repository, dir: string, settings: Map<string, string>) {
     this.repo = repo;
@@ -121,13 +132,27 @@ export class Workbench {
     return result.code === 0 ? result.stdout : null;
   }
 
+  /** Folders that belong to other repositories. They stay empty in a scratch copy. */
+  async submodules(commit: string): Promise<string[]> {
+    return (await this.run(['ls-tree', '-r', '-z', '--full-tree', commit]))
+      .split('\0')
+      .filter((line) => line.startsWith('160000 '))
+      .map((line) => line.slice(line.indexOf('\t') + 1));
+  }
+
   /** A fresh folder with exactly the files of `commit`. */
   async checkout(commit: string, links: string[]): Promise<{ path: string; dispose: () => Promise<void> }> {
     const path = join(this.dir, `r${++this.counter}`);
     const linked: string[] = [];
     const dispose = async () => {
       // Links first: a recursive delete must never reach the real folder behind them.
-      for (const link of linked) await removeLink(link);
+      try {
+        for (const link of linked) await removeLink(link);
+      } catch {
+        this.keep = true;
+        this.warnings.push(`Left a scratch folder in place, because the link inside it could not be removed: ${path}`);
+        return;
+      }
       try {
         await rm(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
       } catch {
@@ -139,8 +164,7 @@ export class Workbench {
       await git(path, ['-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', '--force', commit]);
       for (const link of links) {
         const { source, target } = linkPaths(this.repo.root, path, link);
-        if (!existsSync(source)) throw new Error(`Cannot link "${link}": it does not exist in ${this.repo.root}`);
-        if (existsSync(target)) throw new Error(`Cannot link "${link}": the repository already contains it`);
+        if (existsSync(target)) throw new SetupError(`Cannot link "${link}": the branch already contains it`);
         await mkdir(dirname(target), { recursive: true });
         await symlink(source, target, 'junction');
         linked.push(target);
@@ -153,6 +177,7 @@ export class Workbench {
   }
 
   async close(): Promise<void> {
+    if (this.keep) return;
     try {
       await rm(this.dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
     } catch {

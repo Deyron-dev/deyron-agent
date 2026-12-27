@@ -15,6 +15,8 @@ export interface Candidate {
   worktree: string | null;
   uncommittedFiles: number;
   agent: string | null;
+  /** False when it was read from a remote, so the user may never have looked at it. */
+  local: boolean;
 }
 
 export async function openRepository(path: string): Promise<Repository> {
@@ -89,6 +91,56 @@ export function guessAgent(branchName: string, commitText: string): string | nul
   return null;
 }
 
+async function countUncommitted(worktree: string): Promise<number> {
+  const status = await gitRaw(worktree, ['status', '--porcelain', '-z', '--no-renames']);
+  return status.code === 0 ? status.stdout.split('\0').filter(Boolean).length : 0;
+}
+
+export const countFiles = (amount: number): string => `${amount} file${amount === 1 ? '' : 's'}`;
+
+/** Work that exists but is not in the report, so that nothing is left out silently. */
+export async function findLeftOut(
+  repo: Repository,
+  base: { name: string; commit: string },
+  candidates: Candidate[],
+  refPrefixes: string[] = [],
+): Promise<string[]> {
+  const lines: string[] = [];
+  const refs = (await git(repo.root, ['for-each-ref', `--no-merged=${base.commit}`, '--format=%(refname)%09%(objectname)%09%(symref)', 'refs/remotes/']))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => line.split('\t') as [string, string, string]);
+  const known = new Set(candidates.map((item) => item.commit));
+  const missing: string[] = [];
+  for (const [ref, commit, symref] of refs) {
+    const name = ref.slice('refs/remotes/'.length);
+    const local = name.slice(name.indexOf('/') + 1);
+    if (symref || known.has(commit) || name === base.name || local === base.name) continue;
+    if (refPrefixes.some((prefix) => ref.startsWith(prefix))) continue;
+    const mine = candidates.find((item) => item.name === local);
+    if (mine) {
+      if ((await gitRaw(repo.root, ['merge-base', '--is-ancestor', commit, mine.commit])).code === 0) continue;
+      lines.push(`${name} has commits that your ${local} does not have`);
+    } else missing.push(name);
+  }
+  if (missing.length) {
+    const more = missing.length > 5 ? ` and ${missing.length - 5} more` : '';
+    lines.push(`${missing.length} branch${missing.length === 1 ? '' : 'es'} found only on a remote: ${missing.slice(0, 5).join(', ')}${more}`);
+  }
+  for (const tree of await listWorktrees(repo.root)) {
+    if (tree.bare || tree.missing || candidates.some((item) => item.worktree === tree.path)) continue;
+    const amount = await countUncommitted(tree.path);
+    if (amount) lines.push(`${countFiles(amount)} not committed yet in ${tree.branch?.replace('refs/heads/', '') ?? tree.path}`);
+  }
+  return lines;
+}
+
+/** Where every branch and tag points, to notice changes made during a run. */
+export async function readRefs(repo: Repository): Promise<Map<string, string>> {
+  const text = await git(repo.root, ['for-each-ref', '--format=%(refname:short)%09%(objectname)', 'refs/heads/', 'refs/tags/']);
+  return new Map(text.split('\n').filter(Boolean).map((line) => line.split('\t') as [string, string]));
+}
+
 /** Every branch or detached worktree with commits that the base does not have. */
 export async function discover(
   repo: Repository,
@@ -103,7 +155,7 @@ export async function discover(
     .filter(([, , symref]) => !symref);
   const worktrees = (await listWorktrees(repo.root)).filter((tree) => !tree.bare && !tree.missing);
 
-  const found: Array<Omit<Candidate, 'uncommittedFiles' | 'agent'>> = refs.map(([ref, commit]) => ({
+  const found: Array<Omit<Candidate, 'uncommittedFiles' | 'agent' | 'local'>> = refs.map(([ref, commit]) => ({
     name: ref.replace(/^refs\/(heads|remotes)\//, '').replace(/^refs\//, ''),
     ref,
     commit,
@@ -136,12 +188,9 @@ export async function discover(
       'log', '--max-count=50', '--format=%an <%ae>%n%B', '--end-of-options', `${base.commit}..${item.commit}`, '--',
     ]);
     if (!text.trim()) return null;
-    let uncommittedFiles = 0;
-    if (item.worktree) {
-      const status = await gitRaw(item.worktree, ['status', '--porcelain', '-z', '--no-renames']);
-      if (status.code === 0) uncommittedFiles = status.stdout.split('\0').filter(Boolean).length;
-    }
-    return { ...item, uncommittedFiles, agent: guessAgent(item.name, text) };
+    const uncommittedFiles = item.worktree ? await countUncommitted(item.worktree) : 0;
+    const local = item.ref === null || item.ref.startsWith('refs/heads/');
+    return { ...item, uncommittedFiles, agent: guessAgent(item.name, text), local };
   });
   return candidates.filter((item) => item !== null);
 }

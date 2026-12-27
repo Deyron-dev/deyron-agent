@@ -1,27 +1,56 @@
 // The report is the contract between the engine and any interface (CLI today, a
 // dashboard later). Change REPORT_SCHEMA whenever its shape changes.
-export const REPORT_SCHEMA = 'deyron.report/0';
+export const REPORT_SCHEMA = 'deyron.report/1';
 
 export type Verdict = 'checked' | 'needs-decision' | 'blocked' | 'unverified';
 
-export type Outcome = 'passed' | 'failed' | 'unstable' | 'timed-out' | 'setup-failed';
+/**
+ * `passed` only means that the command succeeded. Whether tests ran is in `tests`.
+ * `could-not-run` means the computer or DEYRON's copy got in the way, so there is no result.
+ */
+export type Outcome = 'passed' | 'failed' | 'unstable' | 'timed-out' | 'setup-failed' | 'could-not-run';
 
 export interface TestCounts {
   executed: number;
   skipped: number;
 }
 
-export interface Evidence {
-  key: string;
-  tree: string;
-  check: string;
+/** One run of the check. */
+export interface Attempt {
+  startedAt: string;
   outcome: Outcome;
   exitCode: number | null;
   durationMs: number;
   /** null when the check's output did not contain a test summary we recognise. */
   tests: TestCounts | null;
+  failedTests: number | null;
+  /** The end of the output, with known secrets hidden. */
   outputTail: string;
   leftProcesses: boolean;
+  /** What went wrong with the computer or the copy, for `could-not-run`. */
+  problem: string | null;
+}
+
+/** The exact commits that were merged and checked. */
+export interface Tested {
+  base: string;
+  branches: Array<{ name: string; commit: string }>;
+}
+
+export interface Evidence extends Omit<Attempt, 'startedAt'> {
+  key: string;
+  /** Git's fingerprint of the exact files that were checked. */
+  tree: string;
+  check: string;
+  setup: string | null;
+  links: string[];
+  environment: { platform: string; arch: string; node: string; passedVariables: string[] };
+  tested: Tested;
+  /** For a reused result: the commits it was first run on, which had identical files. */
+  firstTested: Tested | null;
+  attempts: Attempt[];
+  /** When identical files failed in an earlier run, although they pass now. */
+  failedBefore: string | null;
   ranAt: string;
   /** True when this result was reused instead of run again. */
   reused: boolean;
@@ -48,7 +77,13 @@ export type ReasonCode =
   | 'check-weakened'
   | 'parent-needs-decision'
   | 'dependencies-changed'
-  | 'already-in-base';
+  | 'already-in-base'
+  | 'could-not-run'
+  | 'no-tests-ran'
+  | 'tests-unknown'
+  | 'base-outdated'
+  | 'together-uncertain'
+  | 'not-trusted';
 
 export interface Reason {
   code: ReasonCode;
@@ -60,7 +95,7 @@ export interface Reason {
 /** `alert` needs a person to decide. `notice` is context and never changes a verdict. */
 export interface Finding {
   level: 'alert' | 'notice';
-  code: ReasonCode | 'assertions-reduced' | 'expectations-changed' | 'tests-replaced';
+  code: ReasonCode | 'assertions-reduced' | 'expectations-changed' | 'tests-replaced' | 'failed-before';
   message: string;
   files: string[];
 }
@@ -95,13 +130,27 @@ export interface PairIssue {
   branches: string[];
   files: string[];
   message: string;
+  /** The failed run that shows it. Null for a text conflict. */
+  evidence: Evidence | null;
+}
+
+/** Whether the base branch is the newest one, as far as DEYRON can tell. */
+export interface Freshness {
+  status: 'up-to-date' | 'outdated' | 'unknown' | 'no-remote';
+  comparedWith: string | null;
+  /** Commits missing from the base. Null when unknown. */
+  behind: number | null;
+  /** False means it was compared with the copy from the last fetch only. */
+  askedServer: boolean;
+  lastFetch: string | null;
+  message: string;
 }
 
 export interface Report {
   schema: typeof REPORT_SCHEMA;
   generatedAt: string;
   repository: string;
-  base: { name: string; commit: string; evidence: Evidence | null };
+  base: { name: string; commit: string; evidence: Evidence | null; freshness: Freshness };
   check: string | null;
   branches: BranchReport[];
   pairIssues: PairIssue[];
@@ -109,7 +158,16 @@ export interface Report {
     order: string[];
     combinedEvidence: Evidence | null;
     summary: string;
+    /** Whether the check also passes after each merge in the order, not only at the end. */
+    steps: 'each-step-passed' | 'breaks-on-the-way' | 'whole-group-only' | 'not-tested';
+    caution: string | null;
   };
+  /** Every group of branches that was checked together, including the ones that failed. */
+  combinations: Evidence[];
+  /** What kept the checked code away from the rest of the computer. */
+  isolation: { level: 'none'; message: string };
+  /** Names only. `withheld` variables exist here but were not given to the check. */
+  environment: { passed: string[]; withheld: string[] };
   notChecked: string[];
   stats: { checkRuns: number; reusedResults: number; durationMs: number };
   warnings: string[];
@@ -140,6 +198,14 @@ export interface InspectOptions {
   timeoutMs?: number;
   /** Checks to run at once. More than 1 can cause port or resource clashes. */
   jobs?: number;
+  /** Names of extra environment variables the check may see. */
+  env?: string[];
+  /** Also run code that came from a remote. There is no isolation, so this is off by default. */
+  trustRemote?: boolean;
+  /** Check after every merge in the suggested order, not only at the end. Costs more runs. */
+  eachStep?: boolean;
+  /** Ask the remote for its newest base commit. Uses the network, changes nothing. */
+  askServer?: boolean;
   /** Where evidence is stored. Defaults to `deyron/` inside the Git folder. */
   storeDir?: string;
   onEvent?: (event: EngineEvent) => void;

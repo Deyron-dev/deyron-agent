@@ -21,12 +21,18 @@ Options
   --timeout <seconds>  Limit for each run (default: 600)
   --jobs <number>      Runs at once (default: 1)
   --fresh              Ignore stored results
+  --each-step          Also check after every merge in the suggested order (more runs)
+  --check-remote       Ask the server whether the base is up to date (uses the network)
+  --env <name>         Let the check see this environment variable (repeatable)
+  --trust-remote       Also run code from --refs that you have not checked out yourself
   --json               Print the full report as JSON
 
-The check runs code written by agents, with your permissions. Use it only on
-branches you would run yourself.
+There is no sandbox. The check runs code written by agents, with your permissions:
+it can read your files and use the network. Use it only on branches you would run
+yourself. Most environment variables are withheld, which lowers one risk only.
 
-Exit codes: 0 nothing blocked, 1 something is blocked or needs a decision, 2 error`;
+Exit codes: 0 every branch has a passing result, or no --run was given and nothing
+is blocked; 1 something is blocked, needs a decision or has no result; 2 error`;
 
 async function main(): Promise<number> {
   const { values, positionals } = parseArgs({
@@ -42,6 +48,10 @@ async function main(): Promise<number> {
       timeout: { type: 'string', default: '600' },
       jobs: { type: 'string', default: '1' },
       fresh: { type: 'boolean', default: false },
+      'each-step': { type: 'boolean', default: false },
+      'check-remote': { type: 'boolean', default: false },
+      'trust-remote': { type: 'boolean', default: false },
+      env: { type: 'string', multiple: true },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
@@ -69,13 +79,21 @@ async function main(): Promise<number> {
     timeoutMs: timeout * 1000,
     jobs,
     fresh: values.fresh,
+    eachStep: values['each-step'],
+    askServer: values['check-remote'],
+    trustRemote: values['trust-remote'],
+    env: values.env,
     run: command === 'check',
     signal: controller.signal,
     // Progress goes to stderr so --json output stays clean.
     onEvent: (event) => progress(event),
   });
   console.log(values.json ? JSON.stringify(report, null, 2) : render(report, Boolean(process.stdout.isTTY) && !process.env['NO_COLOR']));
-  return report.branches.some((branch) => branch.verdict === 'blocked' || branch.verdict === 'needs-decision') ? 1 : 0;
+  // A script must not read "no result" as success.
+  const settled = report.branches.every((branch) =>
+    branch.verdict === 'checked' ||
+    (branch.verdict === 'unverified' && (!values.run || branch.reasons.every((reason) => reason.code === 'already-in-base'))));
+  return settled ? 0 : 1;
 }
 
 function positiveNumber(name: string, text: string): number {
@@ -85,9 +103,9 @@ function positiveNumber(name: string, text: string): number {
 }
 
 function progress(event: EngineEvent): void {
-  if (event.type === 'run-started') console.error(`  running   ${event.label}`);
+  if (event.type === 'run-started') console.error(`  ${'running'.padEnd(13)} ${event.label}`);
   if (event.type === 'run-finished' && !event.reused) {
-    console.error(`  ${event.outcome.padEnd(9)} ${event.label} (${(event.durationMs / 1000).toFixed(1)}s)`);
+    console.error(`  ${event.outcome.padEnd(13)} ${event.label} (${(event.durationMs / 1000).toFixed(1)}s)`);
   }
 }
 

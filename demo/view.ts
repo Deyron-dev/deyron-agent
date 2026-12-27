@@ -1,6 +1,4 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import type { EngineEvent, Evidence, Finding, PairIssue, Reason, Report, Verdict } from '../src/core/index.ts';
+import type { EngineEvent, Finding, PairIssue, Reason, Report, Verdict } from '../src/core/index.ts';
 import { BRANCHES, CHECK, type CodeNote, type SampleProject } from './sample.ts';
 
 /** What the page needs, without local paths or raw output. */
@@ -68,8 +66,7 @@ export async function describeSample(project: SampleProject): Promise<SampleView
   return { check: CHECK, branches };
 }
 
-export async function toView(project: SampleProject, report: Report): Promise<ReportView> {
-  const failures = await readFailures(project);
+export function toView(report: Report): ReportView {
   return {
     branches: report.branches.map((branch) => ({
       name: branch.name,
@@ -77,7 +74,7 @@ export async function toView(project: SampleProject, report: Report): Promise<Re
       summary: branch.summary,
       reasons: branch.reasons,
       findings: branch.findings.map(({ level, code, message, files }) => ({ level, code, message, files })),
-      failedTogether: branch.reasons.some((reason) => reason.code === 'breaks-together') ? failures : [],
+      failedTogether: branch.reasons.some((reason) => reason.code === 'breaks-together') ? readFailures(report, branch.name) : [],
       clashes: report.pairIssues
         .filter((issue) => issue.branches.includes(branch.name))
         .map((issue) => ({ kind: issue.kind, with: issue.branches.filter((name) => name !== branch.name) })),
@@ -100,13 +97,11 @@ export async function toView(project: SampleProject, report: Report): Promise<Re
   };
 }
 
-/** The report does not carry the output of failed combinations, so read the stored results. */
-async function readFailures(project: SampleProject): Promise<string[]> {
-  const file = join(project.dir, '.git', 'deyron', 'evidence.json');
-  const { results } = JSON.parse(await readFile(file, 'utf8')) as { results: Record<string, Evidence> };
-  const names = Object.values(results)
-    .filter((evidence) => evidence.outcome === 'failed')
-    .flatMap((evidence) => [...evidence.outputTail.matchAll(/^\s*(?:✖|not ok \d+ -) (.+?)(?: \([\d.]+ms\))?$/gm)])
+/** Names of the tests that failed in the combined runs which show this branch's clash. */
+function readFailures(report: Report, branch: string): string[] {
+  const names = report.pairIssues
+    .filter((issue) => issue.kind === 'breaks-together' && issue.branches.includes(branch))
+    .flatMap((issue) => [...(issue.evidence?.outputTail ?? '').matchAll(/^\s*(?:✖|not ok \d+ -) (.+?)(?: \([\d.]+ms\))?$/gm)])
     .map((match) => match[1] ?? '')
     .filter((name) => name && name !== 'failing tests:');
   return [...new Set(names)];
