@@ -48,6 +48,9 @@ variables passed with `--env`, the platform and the Node version. Use `--fresh` 
   or in `.venv` or `venv`. Other places are not detected.
 - Versions of tools other than Node, such as Python or Go, are not part of a saved result. After an
   upgrade, use `--fresh`.
+- A folder is recognised under other names, such as a link to it. One case is not: a launcher in
+  `node_modules/.bin` that names your project through a link from elsewhere to a folder deep inside it.
+  That launcher would run your files instead of the branch's.
 - Tests that write inside a linked folder change only the copy. If another program changes the
   original during a run, all results of that run are dropped.
 - Submodules are not supported. DEYRON says so when a test fails in a project that has them.
@@ -62,8 +65,9 @@ variables passed with `--env`, the platform and the Node version. Use `--fresh` 
   Windows computer used for development.
 
 **Platforms**
-- Developed and tested on Windows 11. macOS and Linux have not been run yet. The repository has a
-  GitHub Actions file for all three, which has not run yet either.
+- Developed on Windows 11. GitHub Actions runs all tests, the installation and the demo on Windows,
+  macOS and Linux for every push, with Node 24 and a recent Git. See its results for each system. The oldest Git versions that should
+  work (2.38 and 2.41) have not been tried.
 - On Windows, a linked folder that contains links to single files needs Developer Mode. This has
   not been tried with a real project.
 
