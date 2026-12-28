@@ -14,8 +14,9 @@ that would have failed. DEYRON Agent checks for both, on your own computer:
 It never merges anything and never changes your branches or files. It uses no AI, no account
 and no telemetry, has no dependencies, and is free under the MIT license.
 
-**Status:** 0.1.0, a first release. Tested on Windows 11 only. It is written for macOS and
-Linux too, but has not been run there yet.
+**Status:** 0.1.0, a first release. All tests, the installation and the terminal demo pass on
+Windows, macOS and Linux in [GitHub Actions](https://github.com/Deyron-dev/deyron-agent/actions).
+It has had little use on real projects so far, and only on Windows.
 
 ## Install
 

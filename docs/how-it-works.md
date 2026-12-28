@@ -65,9 +65,9 @@ variables passed with `--env`, the platform and the Node version. Use `--fresh` 
   Windows computer used for development.
 
 **Platforms**
-- Developed on Windows 11. GitHub Actions runs all tests, the installation and the demo on Windows,
-  macOS and Linux for every push, with Node 24 and a recent Git. See its results for each system. The oldest Git versions that should
-  work (2.38 and 2.41) have not been tried.
+- Developed on Windows 11. GitHub Actions runs all tests, the installation and the terminal demo on
+  Windows, macOS and Linux for every push. They pass on all three, with Node 24 and Git 2.56. The
+  oldest Git versions that should work (2.38 and 2.41) have not been tried.
 - On Windows, a linked folder that contains links to single files needs Developer Mode. This has
   not been tried with a real project.
 
