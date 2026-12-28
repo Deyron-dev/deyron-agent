@@ -37,10 +37,12 @@ suite('unusual clones and merge rules', { concurrency: 3 }, () => {
 
   test('a partial clone says what is missing, and fetches nothing', async (t) => {
     const repo = new TestRepo(t, PASSES);
-    repo.git('config', 'uploadpack.allowFilter', 'true');
     repo.branch('a', { 'a.txt': 'only in this branch' });
     const dir = join(repo.parent, 'partial');
-    const clone = spawnSync('git', ['clone', '--filter=blob:none', pathToFileURL(repo.dir).href, dir], { encoding: 'utf8', env: cleanEnv() });
+    // The side that serves the clone has to allow the filter. On macOS the setting in its repository was not
+    // followed, so it is given to that command itself.
+    const clone = spawnSync('git', ['clone', '--filter=blob:none', '--upload-pack', 'git -c uploadpack.allowFilter=true upload-pack',
+      pathToFileURL(repo.dir).href, dir], { encoding: 'utf8', env: cleanEnv({ GIT_TRACE_PACKET: '1' }) });
     git(dir, 'branch', '--quiet', 'a', 'origin/a');
     // Git keeps every file when it ignores the filter. Then there is nothing to report, and this would test nothing.
     assert.deepEqual(missing(dir, 'a'), ['a.txt'], `not a partial clone. ${clone.stderr}\n${git(dir, 'config', '--list', '--local')}\n${git(dir, 'count-objects', '-v')}`);
