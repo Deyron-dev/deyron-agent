@@ -93,7 +93,8 @@ export const BRANCHES: SampleBranch[] = [
   {
     name: 'prices-in-cents',
     task: 'Store prices in cents to avoid rounding errors',
-    plainWords: 'The shop now adds up money in cents. This branch updated the code and the test that relied on dollars.',
+    plainWords:
+      'The shop now adds up money in cents, and this branch updated the test that relied on dollars. But free-shipping counts in dollars. With both merged, a $20 order becomes 2000 and ships free. Git sees no conflict, because they edit different files.',
     notes: [{ line: 'Math.round(item.price * 100)', text: 'Totals are now 100 times larger' }],
     files: {
       'src/cart.js': `// Returns cents.
@@ -113,7 +114,7 @@ export function subtotal(items) {
     name: 'free-shipping',
     task: 'Free shipping on orders of $50 or more',
     plainWords:
-      'This branch gives free shipping from $50, counted in dollars. The other branch switched totals to cents, so a $20 order becomes 2000 and ships free. Git sees no conflict, because they edit different files.',
+      'Gives free shipping from $50, counted in dollars, which is how main counts today. It breaks only when prices-in-cents is merged too, so that branch has to wait.',
     notes: [{ line: 'subtotal(items) >= FREE_FROM', text: 'Expects dollars. In cents, $20 is 2000' }],
     files: {
       'src/shipping.js': `import { subtotal } from './cart.js';
@@ -139,7 +140,7 @@ test('a $60 order ships free', () => {
   {
     name: 'order-receipts',
     task: 'Add receipt lines to the checkout result',
-    plainWords: 'Adds a receipt to the checkout. It works with the switch to cents, because it does no price sums itself.',
+    plainWords: 'Adds a receipt to the checkout. coupon-codes rewrote the same lines, so that branch has to wait.',
     notes: [{ line: 'return { total, receipt', text: 'coupon-codes changes this line too' }],
     files: {
       'src/checkout.js': `import { subtotal } from './cart.js';
@@ -195,7 +196,7 @@ test('an unknown code changes nothing', () => {
     name: 'simplify-payments',
     task: 'Tidy up the payment code',
     plainWords:
-      'The tidy-up dropped the declined-card rule and deleted the test that would have caught it. The tests that are left still pass. Only a person can say whether that was intended.',
+      'The tidy-up dropped the declined-card rule and deleted the test that would have caught it. The tests that are left still pass, but the original test fails on this code. Only a person can say whether that was intended.',
     notes: [{ line: 'if (card.declined)', text: 'Declined cards are no longer refused' }, { line: "test('refuses a declined card'", text: 'The test that would have failed' }],
     files: {
       'src/payments.js': `export function charge(card, amount) {

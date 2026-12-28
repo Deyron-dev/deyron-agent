@@ -26,6 +26,7 @@ export interface Recipe {
   check: string;
   setup: string | null;
   links: string[];
+  /** The exact state of the linked folders. Results from before this was exact never match. */
   linkState: string;
   /** Changes when a variable that the user passes on gets another value. */
   variables: string;
@@ -34,24 +35,6 @@ export interface Recipe {
 export function evidenceKey(tree: string, recipe: Recipe): string {
   const parts = [tree, recipe.check, recipe.setup, recipe.links, recipe.linkState, recipe.variables, process.platform, process.arch, process.version];
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-}
-
-/** Changes when an install modifies a linked folder. Results from before folders were copied may be wrong, so they never match. */
-export async function describeLinks(root: string, links: string[]): Promise<string> {
-  const states = await Promise.all(
-    links.map(async (link) => {
-      for (const path of [join(root, link, '.package-lock.json'), join(root, link)]) {
-        try {
-          const info = await stat(path);
-          return `${link}:${info.mtimeMs}:${info.size}`;
-        } catch {
-          // Try the next path.
-        }
-      }
-      return `${link}:missing`;
-    }),
-  );
-  return links.length ? `copied|${states.join('|')}` : '';
 }
 
 const LOCK_WAIT_MS = 10_000;

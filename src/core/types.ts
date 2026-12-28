@@ -1,6 +1,6 @@
 // The report is the contract between the engine and any interface (CLI today, a
 // dashboard later). Change REPORT_SCHEMA whenever its shape changes.
-export const REPORT_SCHEMA = 'deyron.report/1';
+export const REPORT_SCHEMA = 'deyron.report/2';
 
 export type Verdict = 'checked' | 'needs-decision' | 'blocked' | 'unverified';
 
@@ -35,6 +35,8 @@ export interface Attempt {
 export interface Tested {
   base: string;
   branches: Array<{ name: string; commit: string }>;
+  /** Set when the test files that a branch changed were put back to how they are in this commit. */
+  testsFrom?: string;
 }
 
 export interface Evidence extends Omit<Attempt, 'startedAt'> {
@@ -73,10 +75,13 @@ export type ReasonCode =
   | 'tests-focused'
   | 'assertion-always-true'
   | 'fewer-tests-ran'
+  | 'original-tests-fail'
+  | 'original-tests-unclear'
   | 'check-config-changed'
   | 'check-weakened'
   | 'parent-needs-decision'
   | 'dependencies-changed'
+  | 'packages-differ'
   | 'already-in-base'
   | 'could-not-run'
   | 'no-tests-ran'
@@ -95,7 +100,7 @@ export interface Reason {
 /** `alert` needs a person to decide. `notice` is context and never changes a verdict. */
 export interface Finding {
   level: 'alert' | 'notice';
-  code: ReasonCode | 'assertions-reduced' | 'expectations-changed' | 'tests-replaced' | 'failed-before';
+  code: ReasonCode | 'assertions-reduced' | 'expectations-changed' | 'tests-replaced' | 'failed-before' | 'original-tests-pass';
   message: string;
   files: string[];
 }
@@ -123,6 +128,8 @@ export interface BranchReport {
   findings: Finding[];
   attention: AttentionFile[];
   evidence: Evidence | null;
+  /** The same check with the changed test files as they were before. Null when the branch changes no existing test. */
+  originalTests: { files: string[]; evidence: Evidence | null } | null;
 }
 
 export interface PairIssue {

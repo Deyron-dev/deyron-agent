@@ -1,5 +1,7 @@
 # Phase 0 implementation plan
 
+> Kept as a record. For the current product, see the [README](../README.md).
+
 Status: approved scope is Phase 0 only. Phase 1 needs separate approval.
 
 ## Question to answer

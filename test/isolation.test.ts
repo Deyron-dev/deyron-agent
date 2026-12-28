@@ -89,9 +89,11 @@ suite('a process that one branch leaves behind cannot reach another branch', { c
     const repo = new TestRepo(t, {
       ...IGNORE,
       'check.cjs': fakeCheck(`const file = '${DEP}'; if (fs.readFileSync(file, 'utf8') !== 'AAAA') fail = 1;
-        const { atime, mtime } = fs.statSync(file); fs.writeFileSync(file, 'BBBB'); fs.utimesSync(file, atime, mtime);`),
+        fs.writeFileSync(file, 'BBBB'); fs.utimesSync(file, 1_700_000_000, 1_700_000_000);`),
     });
     repo.write({ [DEP]: 'AAAA' });
+    // Whole seconds, because restoring a time read with fractions leaves it slightly different.
+    utimesSync(join(repo.dir, DEP), 1_700_000_000, 1_700_000_000);
     repo.branch('a', { 'a.txt': '1' });
     repo.branch('b', { 'b.txt': '1' });
     assert.deepEqual(outcomes(await run(repo)), { a: 'checked', b: 'checked' });

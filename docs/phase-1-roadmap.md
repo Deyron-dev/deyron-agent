@@ -1,5 +1,8 @@
 # DEYRON Agent: assessment and Phase 1 roadmap
 
+> Kept as a record. It describes the prototype before the first release, and many of its problems are
+> fixed since. For the current state, see the [README](../README.md) and [how it works](how-it-works.md).
+
 Date: 2026-12-26. Code assessed: `feature/phase-0-prototype` at `f5eddae`.
 Status: **proposal, waiting for approval.** Nothing in the milestones has been built.
 

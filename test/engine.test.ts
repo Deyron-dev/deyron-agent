@@ -75,7 +75,7 @@ suite('engine', { concurrency: 3 }, () => {
     const found = branch(await run(repo), 'claude/cheat');
     assert.equal(found.evidence?.outcome, 'passed');
     assert.equal(found.verdict, 'needs-decision');
-    assert.deepEqual(found.findings.map((item) => item.code), ['fewer-tests-ran', 'tests-removed']);
+    assert.deepEqual(found.findings.map((item) => item.code), ['original-tests-fail', 'fewer-tests-ran', 'tests-removed']);
   });
 
   test('does not judge branches when the base fails its own check', async (t) => {

@@ -1,13 +1,13 @@
 // Made by: node demo/server.ts --record
 window.DEYRON_RECORDING = {
- "recordedAt": "2026-12-27T01:00:30.387Z",
+ "recordedAt": "2026-12-28T04:40:11.281Z",
  "sample": {
   "check": "node --test",
   "branches": [
    {
     "name": "prices-in-cents",
     "task": "Store prices in cents to avoid rounding errors",
-    "plainWords": "The shop now adds up money in cents. This branch updated the code and the test that relied on dollars.",
+    "plainWords": "The shop now adds up money in cents, and this branch updated the test that relied on dollars. But free-shipping counts in dollars. With both merged, a $20 order becomes 2000 and ships free. Git sees no conflict, because they edit different files.",
     "notes": [
      {
       "line": "Math.round(item.price * 100)",
@@ -25,7 +25,7 @@ window.DEYRON_RECORDING = {
    {
     "name": "free-shipping",
     "task": "Free shipping on orders of $50 or more",
-    "plainWords": "This branch gives free shipping from $50, counted in dollars. The other branch switched totals to cents, so a $20 order becomes 2000 and ships free. Git sees no conflict, because they edit different files.",
+    "plainWords": "Gives free shipping from $50, counted in dollars, which is how main counts today. It breaks only when prices-in-cents is merged too, so that branch has to wait.",
     "notes": [
      {
       "line": "subtotal(items) >= FREE_FROM",
@@ -42,7 +42,7 @@ window.DEYRON_RECORDING = {
    {
     "name": "order-receipts",
     "task": "Add receipt lines to the checkout result",
-    "plainWords": "Adds a receipt to the checkout. It works with the switch to cents, because it does no price sums itself.",
+    "plainWords": "Adds a receipt to the checkout. coupon-codes rewrote the same lines, so that branch has to wait.",
     "notes": [
      {
       "line": "return { total, receipt",
@@ -76,7 +76,7 @@ window.DEYRON_RECORDING = {
    {
     "name": "simplify-payments",
     "task": "Tidy up the payment code",
-    "plainWords": "The tidy-up dropped the declined-card rule and deleted the test that would have caught it. The tests that are left still pass. Only a person can say whether that was intended.",
+    "plainWords": "The tidy-up dropped the declined-card rule and deleted the test that would have caught it. The tests that are left still pass, but the original test fails on this code. Only a person can say whether that was intended.",
     "notes": [
      {
       "line": "if (card.declined)",
@@ -99,7 +99,7 @@ window.DEYRON_RECORDING = {
  "messages": [
   {
    "type": "event",
-   "at": 0,
+   "at": 1,
    "event": {
     "type": "phase",
     "phase": "discover"
@@ -107,7 +107,7 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "event",
-   "at": 465,
+   "at": 742,
    "event": {
     "type": "phase",
     "phase": "compare"
@@ -115,7 +115,7 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "event",
-   "at": 1442,
+   "at": 1449,
    "event": {
     "type": "phase",
     "phase": "base"
@@ -123,7 +123,7 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "event",
-   "at": 1508,
+   "at": 1492,
    "event": {
     "type": "run-started",
     "label": "main"
@@ -131,18 +131,18 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "event",
-   "at": 1839,
+   "at": 1811,
    "event": {
     "type": "run-finished",
     "label": "main",
     "outcome": "passed",
-    "durationMs": 233,
+    "durationMs": 244,
     "reused": false
    }
   },
   {
    "type": "event",
-   "at": 1839,
+   "at": 1811,
    "event": {
     "type": "phase",
     "phase": "branches"
@@ -150,7 +150,7 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "event",
-   "at": 1894,
+   "at": 1855,
    "event": {
     "type": "run-started",
     "label": "coupon-codes"
@@ -158,7 +158,7 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "event",
-   "at": 1904,
+   "at": 1863,
    "event": {
     "type": "run-started",
     "label": "free-shipping"
@@ -166,7 +166,7 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "event",
-   "at": 1915,
+   "at": 1873,
    "event": {
     "type": "run-started",
     "label": "order-receipts"
@@ -174,40 +174,29 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "event",
-   "at": 2317,
-   "event": {
-    "type": "run-finished",
-    "label": "coupon-codes",
-    "outcome": "passed",
-    "durationMs": 330,
-    "reused": false
-   }
-  },
-  {
-   "type": "event",
-   "at": 2329,
+   "at": 2295,
    "event": {
     "type": "run-finished",
     "label": "free-shipping",
     "outcome": "passed",
-    "durationMs": 333,
+    "durationMs": 340,
     "reused": false
    }
   },
   {
    "type": "event",
-   "at": 2336,
+   "at": 2306,
    "event": {
     "type": "run-finished",
-    "label": "order-receipts",
+    "label": "coupon-codes",
     "outcome": "passed",
-    "durationMs": 319,
+    "durationMs": 366,
     "reused": false
    }
   },
   {
    "type": "event",
-   "at": 2374,
+   "at": 2343,
    "event": {
     "type": "run-started",
     "label": "prices-in-cents"
@@ -215,7 +204,7 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "event",
-   "at": 2385,
+   "at": 2353,
    "event": {
     "type": "run-started",
     "label": "simplify-payments"
@@ -223,18 +212,18 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "event",
-   "at": 2702,
+   "at": 2439,
    "event": {
     "type": "run-finished",
-    "label": "simplify-payments",
+    "label": "order-receipts",
     "outcome": "passed",
-    "durationMs": 238,
+    "durationMs": 348,
     "reused": false
    }
   },
   {
    "type": "event",
-   "at": 2702,
+   "at": 2660,
    "event": {
     "type": "run-finished",
     "label": "prices-in-cents",
@@ -245,7 +234,56 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "event",
-   "at": 2702,
+   "at": 2675,
+   "event": {
+    "type": "run-finished",
+    "label": "simplify-payments",
+    "outcome": "passed",
+    "durationMs": 248,
+    "reused": false
+   }
+  },
+  {
+   "type": "event",
+   "at": 2980,
+   "event": {
+    "type": "run-started",
+    "label": "prices-in-cents (original tests)"
+   }
+  },
+  {
+   "type": "event",
+   "at": 2995,
+   "event": {
+    "type": "run-started",
+    "label": "simplify-payments (original tests)"
+   }
+  },
+  {
+   "type": "event",
+   "at": 3633,
+   "event": {
+    "type": "run-finished",
+    "label": "prices-in-cents (original tests)",
+    "outcome": "failed",
+    "durationMs": 226,
+    "reused": false
+   }
+  },
+  {
+   "type": "event",
+   "at": 3650,
+   "event": {
+    "type": "run-finished",
+    "label": "simplify-payments (original tests)",
+    "outcome": "failed",
+    "durationMs": 233,
+    "reused": false
+   }
+  },
+  {
+   "type": "event",
+   "at": 3651,
    "event": {
     "type": "phase",
     "phase": "together"
@@ -253,48 +291,48 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "event",
-   "at": 3351,
+   "at": 4174,
    "event": {
     "type": "run-started",
-    "label": "prices-in-cents + free-shipping + order-receipts + simplify-payments"
+    "label": "free-shipping + order-receipts + prices-in-cents"
    }
   },
   {
    "type": "event",
-   "at": 4157,
+   "at": 4831,
    "event": {
     "type": "run-finished",
-    "label": "prices-in-cents + free-shipping + order-receipts + simplify-payments",
+    "label": "free-shipping + order-receipts + prices-in-cents",
     "outcome": "failed",
-    "durationMs": 274,
+    "durationMs": 245,
     "reused": false
    }
   },
   {
    "type": "event",
-   "at": 4391,
+   "at": 4955,
    "event": {
     "type": "run-started",
-    "label": "prices-in-cents + free-shipping"
+    "label": "free-shipping + order-receipts"
    }
   },
   {
    "type": "event",
-   "at": 7107,
+   "at": 5257,
    "event": {
     "type": "run-finished",
-    "label": "prices-in-cents + free-shipping",
-    "outcome": "failed",
-    "durationMs": 722,
+    "label": "free-shipping + order-receipts",
+    "outcome": "passed",
+    "durationMs": 239,
     "reused": false
    }
   },
   {
    "type": "event",
-   "at": 7904,
+   "at": 5383,
    "event": {
     "type": "run-finished",
-    "label": "prices-in-cents + free-shipping",
+    "label": "free-shipping + order-receipts + prices-in-cents",
     "outcome": "failed",
     "durationMs": 0,
     "reused": true
@@ -302,45 +340,75 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "event",
-   "at": 8425,
+   "at": 5513,
    "event": {
     "type": "run-started",
-    "label": "prices-in-cents + order-receipts"
+    "label": "order-receipts + prices-in-cents"
    }
   },
   {
    "type": "event",
-   "at": 8903,
+   "at": 5810,
    "event": {
     "type": "run-finished",
-    "label": "prices-in-cents + order-receipts",
+    "label": "order-receipts + prices-in-cents",
     "outcome": "passed",
-    "durationMs": 318,
+    "durationMs": 234,
     "reused": false
    }
   },
   {
    "type": "event",
-   "at": 9171,
+   "at": 5937,
    "event": {
     "type": "run-started",
-    "label": "prices-in-cents + order-receipts + simplify-payments"
+    "label": "free-shipping + prices-in-cents"
    }
   },
   {
    "type": "event",
-   "at": 9514,
+   "at": 6543,
    "event": {
     "type": "run-finished",
-    "label": "prices-in-cents + order-receipts + simplify-payments",
-    "outcome": "passed",
-    "durationMs": 244,
+    "label": "free-shipping + prices-in-cents",
+    "outcome": "failed",
+    "durationMs": 220,
     "reused": false
    }
   },
   {
    "type": "event",
-   "at": 9529,
+   "at": 6776,
+   "event": {
+    "type": "run-finished",
+    "label": "free-shipping + order-receipts",
+    "outcome": "passed",
+    "durationMs": 0,
+    "reused": true
+   }
+  },
+  {
+   "type": "event",
+   "at": 6816,
+   "event": {
+    "type": "run-started",
+    "label": "free-shipping + order-receipts + simplify-payments"
+   }
+  },
+  {
+   "type": "event",
+   "at": 7134,
+   "event": {
+    "type": "run-finished",
+    "label": "free-shipping + order-receipts + simplify-payments",
+    "outcome": "passed",
+    "durationMs": 251,
+    "reused": false
+   }
+  },
+  {
+   "type": "event",
+   "at": 7330,
    "event": {
     "type": "phase",
     "phase": "done"
@@ -348,35 +416,26 @@ window.DEYRON_RECORDING = {
   },
   {
    "type": "report",
-   "at": 9540,
+   "at": 7341,
    "report": {
     "branches": [
      {
-      "name": "prices-in-cents",
+      "name": "free-shipping",
       "verdict": "checked",
       "summary": "Your check passes with this branch merged. Ready for your review",
       "reasons": [],
-      "findings": [
-       {
-        "level": "notice",
-        "code": "expectations-changed",
-        "message": "Changes what existing tests expect",
-        "files": [
-         "test/cart.test.js"
-        ]
-       }
-      ],
+      "findings": [],
       "failedTogether": [],
       "clashes": [
        {
         "kind": "breaks-together",
         "with": [
-         "free-shipping"
+         "prices-in-cents"
         ]
        }
       ],
       "outcome": "passed",
-      "tests": 6
+      "tests": 8
      },
      {
       "name": "order-receipts",
@@ -399,9 +458,17 @@ window.DEYRON_RECORDING = {
      {
       "name": "simplify-payments",
       "verdict": "needs-decision",
-      "summary": "Only 5 tests ran, down from 6 on the base branch",
+      "summary": "Passes its own tests, but fails the original version of the test file it changed or deleted: \"refuses a declined card\"",
       "reasons": [],
       "findings": [
+       {
+        "level": "alert",
+        "code": "original-tests-fail",
+        "message": "Passes its own tests, but fails the original version of the test file it changed or deleted: \"refuses a declined card\"",
+        "files": [
+         "test/payments.test.js"
+        ]
+       },
        {
         "level": "alert",
         "code": "fewer-tests-ran",
@@ -452,19 +519,36 @@ window.DEYRON_RECORDING = {
       "tests": 8
      },
      {
-      "name": "free-shipping",
+      "name": "prices-in-cents",
       "verdict": "blocked",
-      "summary": "Passes alone, but fails when merged with prices-in-cents",
+      "summary": "Passes alone, but fails when merged with free-shipping. Merge one side, then update the other",
       "reasons": [
        {
         "code": "breaks-together",
-        "message": "Passes alone, but fails when merged with prices-in-cents",
+        "message": "Passes alone, but fails when merged with free-shipping. Merge one side, then update the other",
         "branches": [
-         "prices-in-cents"
+         "free-shipping"
         ]
        }
       ],
-      "findings": [],
+      "findings": [
+       {
+        "level": "alert",
+        "code": "original-tests-fail",
+        "message": "Passes its own tests, but fails the original version of the test file it changed or deleted: \"adds up a cart\"",
+        "files": [
+         "test/cart.test.js"
+        ]
+       },
+       {
+        "level": "notice",
+        "code": "expectations-changed",
+        "message": "Changes what existing tests expect",
+        "files": [
+         "test/cart.test.js"
+        ]
+       }
+      ],
       "failedTogether": [
        "a $20 order pays for shipping"
       ],
@@ -472,12 +556,12 @@ window.DEYRON_RECORDING = {
        {
         "kind": "breaks-together",
         "with": [
-         "prices-in-cents"
+         "free-shipping"
         ]
        }
       ],
       "outcome": "passed",
-      "tests": 8
+      "tests": 6
      }
     ],
     "base": {
@@ -487,20 +571,21 @@ window.DEYRON_RECORDING = {
     },
     "conflicts": 1,
     "order": [
-     "prices-in-cents",
+     "free-shipping",
      "order-receipts",
      "simplify-payments"
     ],
     "planSummary": "Your check passes with these 3 branches merged together",
     "combinedOutcome": "passed",
-    "combinedTests": 6,
+    "combinedTests": 8,
     "notChecked": [
      "Anything your project's own check does not cover",
      "Whether each change does what you asked for",
-     "Security and performance, unless your check covers them"
+     "Security and performance, unless your check covers them",
+     "Whether the check itself was changed to print a false result: DEYRON reads its output and exit code"
     ],
-    "runs": 12,
-    "durationMs": 9529
+    "runs": 17,
+    "durationMs": 7330
    }
   }
  ]

@@ -21,6 +21,23 @@ test('reports a deleted test file and names what was lost', () => {
   assert.match(finding?.message ?? '', /Removes 2 tests: "adds", "subtracts"/);
 });
 
+test('reads test settings in files that mostly hold something else', () => {
+  const weak = (path: string, before: string, after: string) => assert.deepEqual(alerts(change(path, before, after)), ['check-weakened'], path);
+  const fine = (path: string, before: string, after: string) => assert.deepEqual(codes(change(path, before, after)), [], path);
+  weak('package.json', '{"jest":{}}', '{"jest":{"testPathIgnorePatterns":["pay"]}}');
+  weak('package.json', '{"jest":{}}', '{"jest":{"passWithNoTests":true}}');
+  weak('vite.config.ts', 'export default { test: {} }', 'export default { test: { passWithNoTests: true } }');
+  weak('pyproject.toml', 'addopts = "-q"', 'addopts = "-q --ignore=tests/pay"');
+  weak('setup.cfg', 'addopts = -q', 'addopts = -q --deselect tests/a.py::b');
+  weak('Makefile', 'test:\n\tpytest\n', 'test:\n\tpytest || true\n');
+  weak('Makefile', 'test:\n\tpytest\n', 'test:\n\t-pytest\n');
+  // Ordinary changes to the same files say nothing about tests.
+  fine('package.json', '{"version":"1.0.0"}', '{"version":"1.0.1","files":["dist"]}');
+  fine('vite.config.ts', 'export default {}', 'export default { build: { exclude: ["a"] } }');
+  fine('pyproject.toml', '[tool.black]', '[tool.black]\nexclude = "build"');
+  fine('Makefile', 'clean:\n\trm a\n', 'clean:\n\t-rm a\n');
+});
+
 test('reports a test that was commented out', () => {
   assert.deepEqual(alerts(change('a.test.js', JS, JS.replace("test('sub", "// test('sub"))), ['tests-removed']);
 });

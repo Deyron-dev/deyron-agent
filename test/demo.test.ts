@@ -11,9 +11,9 @@ import { checkSample, createDemoServer, listen } from '../demo/server.ts';
 import { describeSample, type Message, type Recording, type ReportView } from '../demo/view.ts';
 
 const EXPECTED: Record<string, string> = {
-  'prices-in-cents': 'checked',
+  'free-shipping': 'checked',
   'order-receipts': 'checked',
-  'free-shipping': 'blocked',
+  'prices-in-cents': 'blocked',
   'coupon-codes': 'blocked',
   'simplify-payments': 'needs-decision',
 };
@@ -25,8 +25,8 @@ function assertStory(messages: Message[]): void {
   const { branches, order } = last.report;
   assert.deepEqual(Object.fromEntries(branches.map((branch) => [branch.name, branch.verdict])), EXPECTED);
   assert.ok(branches.every((branch) => branch.outcome === 'passed'), 'every branch passes its own tests');
-  assert.deepEqual(branches.find((branch) => branch.name === 'free-shipping')?.failedTogether, ['a $20 order pays for shipping']);
-  assert.deepEqual(order, ['prices-in-cents', 'order-receipts', 'simplify-payments']);
+  assert.deepEqual(branches.find((branch) => branch.name === 'prices-in-cents')?.failedTogether, ['a $20 order pays for shipping']);
+  assert.deepEqual(order, ['free-shipping', 'order-receipts', 'simplify-payments']);
 }
 
 async function readRecording(): Promise<{ text: string; recording: Recording }> {
@@ -83,10 +83,10 @@ test('every result says why it happened and what to do next', async () => {
     return [branch.name, title];
   });
   assert.deepEqual(Object.fromEntries(titles), {
-    'prices-in-cents': 'Passes alone and with the others',
+    'free-shipping': 'Passes alone and with the others',
     'order-receipts': 'Passes alone and with the others',
-    'simplify-payments': 'Passes, but it removed tests',
-    'free-shipping': 'Breaks when merged with prices-in-cents',
+    'simplify-payments': 'Passes its own tests, but not the original ones',
+    'prices-in-cents': 'Breaks when merged with free-shipping',
     'coupon-codes': 'Edits the same lines as order-receipts',
   });
 });

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { git, gitLine, gitRaw, mapLimit } from './git.ts';
 
@@ -6,6 +7,22 @@ export interface Repository {
   root: string;
   commonDir: string;
   bare: boolean;
+  /** The main working copy and all worktrees. */
+  worktrees: string[];
+  /** Git can take merge rules from a commit. Older versions ignore `.gitattributes` here. */
+  readsAttributes: boolean;
+}
+
+/** `git merge-tree --write-tree` is what merges without touching any file. */
+const OLDEST_GIT = 2.38;
+
+async function gitVersion(): Promise<number> {
+  const answer = await gitRaw(process.cwd(), ['version']).catch((error: NodeJS.ErrnoException) => {
+    throw error.code === 'ENOENT' ? new Error('Git was not found. Install it from https://git-scm.com and try again') : error;
+  });
+  const [, major = '0', minor = '0'] = /(\d+)\.(\d+)/.exec(answer.stdout) ?? [];
+  // Two digits, so that 2.5 is older than 2.38.
+  return Number(major) + Number(minor) / 100;
 }
 
 export interface Candidate {
@@ -20,14 +37,22 @@ export interface Candidate {
 }
 
 export async function openRepository(path: string): Promise<Repository> {
+  const version = await gitVersion();
+  if (version < OLDEST_GIT) throw new Error(`Git ${OLDEST_GIT} or newer is needed, and this is ${version.toFixed(2)}`);
+  if (!existsSync(resolve(path))) throw new Error(`Folder not found: ${resolve(path)}`);
   const probe = await gitRaw(resolve(path), ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   if (probe.code !== 0) throw new Error(`Not a Git repository: ${resolve(path)}`);
   const commonDir = resolve(probe.stdout.trim());
   const bare = (await gitLine(commonDir, ['rev-parse', '--is-bare-repository'])) === 'true';
-  const main = (await listWorktrees(path))[0];
+  const trees = await listWorktrees(path);
+  const main = trees[0];
   // A repository's config says it is not bare, but asking from inside .git can say otherwise.
   const root = main && !main.bare ? main.path : commonDir;
-  return { root, commonDir, bare: main ? main.bare : bare };
+  return {
+    root, commonDir, bare: main ? main.bare : bare,
+    worktrees: trees.filter((tree) => !tree.bare && !tree.missing).map((tree) => tree.path),
+    readsAttributes: version >= 2.41,
+  };
 }
 
 export async function resolveBase(repo: Repository, requested?: string): Promise<{ name: string; commit: string }> {

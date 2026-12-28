@@ -35,7 +35,7 @@ export function rankAttention(
       score += points;
       reasons.push(reason);
     };
-    if (alertFiles.has(file.path)) add(5, isTestPath(file.path) ? 'tests were weakened or removed' : 'changes how the project is tested');
+    if (alertFiles.has(file.path)) add(5, isTestPath(file.path) ? 'existing tests changed or removed' : 'changes how the project is tested');
     if (!isTestPath(file.path)) {
       for (const [pattern, reason] of SENSITIVE) if (pattern.test(file.path)) add(4, reason);
     }

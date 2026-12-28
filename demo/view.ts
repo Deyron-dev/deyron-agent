@@ -1,4 +1,5 @@
 import type { EngineEvent, Finding, PairIssue, Reason, Report, Verdict } from '../src/core/index.ts';
+import { failedNames } from '../src/core/runner.ts';
 import { BRANCHES, CHECK, type CodeNote, type SampleProject } from './sample.ts';
 
 /** What the page needs, without local paths or raw output. */
@@ -101,8 +102,6 @@ export function toView(report: Report): ReportView {
 function readFailures(report: Report, branch: string): string[] {
   const names = report.pairIssues
     .filter((issue) => issue.kind === 'breaks-together' && issue.branches.includes(branch))
-    .flatMap((issue) => [...(issue.evidence?.outputTail ?? '').matchAll(/^\s*(?:✖|not ok \d+ -) (.+?)(?: \([\d.]+ms\))?$/gm)])
-    .map((match) => match[1] ?? '')
-    .filter((name) => name && name !== 'failing tests:');
+    .flatMap((issue) => failedNames(issue.evidence?.outputTail ?? ''));
   return [...new Set(names)];
 }

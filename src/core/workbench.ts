@@ -19,7 +19,7 @@ const IDENTITY = ['-c', 'user.name=DEYRON', '-c', 'user.email=deyron@localhost',
 
 /** Settings that change how files are written or read, so scratch copies match the original. */
 const COPIED_SETTINGS = new Set([
-  'core.autocrlf', 'core.eol', 'core.safecrlf', 'core.filemode', 'core.symlinks', 'core.ignorecase', 'core.precomposeunicode',
+  'core.autocrlf', 'core.eol', 'core.safecrlf', 'core.filemode', 'core.symlinks', 'core.ignorecase', 'core.precomposeunicode', 'core.attributesfile',
   'extensions.objectformat',
 ]);
 
@@ -32,13 +32,19 @@ const quote = (value: string) => `"${value.replaceAll('\\', '\\\\').replaceAll('
 export class Workbench {
   readonly dir: string;
   readonly warnings: string[] = [];
+  /** Part of the history was never fetched. */
+  readonly shallow: boolean;
+  /** Files can be missing until Git fetches them, which DEYRON never does. */
+  readonly partial: boolean;
   private readonly repo: Repository;
   private readonly bench: string;
   private readonly settings: Map<string, string>;
   private counter = 0;
 
-  private constructor(repo: Repository, dir: string, settings: Map<string, string>) {
+  private constructor(repo: Repository, dir: string, settings: Map<string, string>, partial: boolean) {
     this.repo = repo;
+    this.shallow = existsSync(join(repo.commonDir, 'shallow'));
+    this.partial = partial;
     this.dir = dir;
     this.bench = join(dir, 'b');
     this.settings = settings;
@@ -49,12 +55,14 @@ export class Workbench {
     const dir = await mkdtemp(join(tmpdir(), 'dy-'));
     try {
       const settings = new Map<string, string>();
+      let partial = false;
       for (const entry of (await git(repo.root, ['config', '--list', '-z'])).split('\0')) {
         const split = entry.indexOf('\n');
         const key = split === -1 ? entry : entry.slice(0, split);
+        partial ||= /^(?:extensions\.partialclone|remote\..*\.promisor)$/.test(key);
         if (COPIED_SETTINGS.has(key)) settings.set(key, split === -1 ? 'true' : entry.slice(split + 1));
       }
-      const workbench = new Workbench(repo, dir, settings);
+      const workbench = new Workbench(repo, dir, settings, partial);
       await mkdir(join(dir, 'nohooks'));
       await workbench.init(workbench.bench, [join(repo.commonDir, 'objects')]);
       return workbench;
@@ -87,13 +95,19 @@ export class Workbench {
       writeFile(join(gitDir, 'config'), config.join('\n') + '\n'),
       writeFile(join(info, 'alternates'), objectDirs.map((path) => path.replaceAll('\\', '/')).join('\n') + '\n'),
     ]);
-    const shallow = join(this.repo.commonDir, 'shallow');
-    if (existsSync(shallow)) await copyFile(shallow, join(gitDir, 'shallow'));
+    if (this.shallow) await copyFile(join(this.repo.commonDir, 'shallow'), join(gitDir, 'shallow'));
+    const attributes = join(this.repo.commonDir, 'info', 'attributes');
+    if (existsSync(attributes)) {
+      await mkdir(join(gitDir, 'info'));
+      await copyFile(attributes, join(gitDir, 'info', 'attributes'));
+    }
   }
 
   /** Three-way merge in memory: no checkout, no hooks. */
   async merge(ours: string, theirs: string): Promise<MergeResult> {
-    const args = ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ours, theirs];
+    // Without files on disk, Git has to be told where the rules in `.gitattributes` are.
+    const rules = this.repo.readsAttributes ? [`--attr-source=${ours}`] : [];
+    const args = [...rules, 'merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ours, theirs];
     const result = await gitRaw(this.bench, args);
     if (result.code !== 0 && result.code !== 1) throw new GitError(args, result);
     const [tree = '', ...files] = result.stdout.split('\0').filter(Boolean);
@@ -123,6 +137,31 @@ export class Workbench {
   async read(commit: string, path: string): Promise<string | null> {
     const result = await gitRaw(this.bench, ['cat-file', 'blob', `${commit}:${path}`]);
     return result.code === 0 ? result.stdout : null;
+  }
+
+  /** Files of a commit that a partial clone has not fetched yet. */
+  async missingFiles(commit: string): Promise<number> {
+    if (!this.partial) return 0;
+    const objects = await this.run(['rev-list', '--objects', '--no-walk', '--missing=print', commit]);
+    return objects.split('\n').filter((line) => line.startsWith('?')).length;
+  }
+
+  /** `commit` with the files at `paths` as they are in `from`. Null when that changes nothing. */
+  async withFilesFrom(commit: string, from: string, paths: Set<string>): Promise<string | null> {
+    const entries = (await this.run(['ls-tree', '-r', '-z', '--full-tree', from]))
+      .split('\0')
+      .filter((line) => paths.has(line.slice(line.indexOf('\t') + 1)));
+    if (!entries.length) return null;
+    const env = { GIT_INDEX_FILE: join(this.dir, `i${++this.counter}`) };
+    const index = async (args: string[], input?: string) => {
+      const result = await gitRaw(this.bench, args, input, { env });
+      if (result.code !== 0) throw new GitError(args, result);
+      return result.stdout.trim();
+    };
+    await index(['read-tree', commit]);
+    await index(['update-index', '--replace', '-z', '--index-info'], entries.join('\0') + '\0');
+    const tree = await index(['write-tree']);
+    return tree === (await this.treeOf(commit)) ? null : this.commit(tree, [commit]);
   }
 
   /** Folders that belong to other repositories. They stay empty in a scratch copy. */

@@ -14,7 +14,7 @@ const STATUSES = {
 const STAGES = [
   { phases: ['discover', 'compare'], icon: 'compare', title: 'Compare the branches', text: 'Reads what each branch changed. Looks for edits to the same lines, and for removed or weakened tests.' },
   { phases: ['base'], icon: 'base', title: 'Test main first', text: 'Runs your tests on main. If main is already broken, no branch can be judged fairly.' },
-  { phases: ['branches'], icon: 'branch', title: 'Test each one alone', text: 'Merges each branch with main in a temporary copy and runs the same tests.' },
+  { phases: ['branches'], icon: 'branch', title: 'Test each one alone', text: 'Merges each branch with main in a temporary copy and runs the same tests. If it changed tests, the original ones run too.' },
   { phases: ['together'], icon: 'merge', title: 'Test them together', text: 'Merges the branches that passed. If tests now fail, it finds which branches clash.' },
   { phases: ['done'], icon: 'list', title: 'Sort the results', text: 'Gives every branch a status, and suggests an order for merging.' },
 ];
@@ -68,6 +68,16 @@ const EXPLANATIONS = {
     why: `This branch is built on ${x.partners}, which needs a decision from you. Merging this one would bring that in as well.`,
     next: [`Decide on ${x.partners} first.`, 'Then come back to this branch.'],
   }),
+  'original-tests-fail': () => ({
+    title: 'Passes its own tests, but not the original ones',
+    why: 'This branch changed or deleted existing tests. DEYRON ran the original versions on its code, and they fail. Either the code should work differently now, or the tests were changed to hide a mistake.',
+    next: ['Compare the old and new tests, and decide which of the two is right.', 'If the new behaviour is what you asked for, review and merge as usual.', 'If not, ask for the original tests back, fix the code, and run the check again.'],
+  }),
+  'original-tests-unclear': () => ({
+    title: 'Passes, but the original tests gave no answer',
+    why: 'This branch changed or deleted existing tests. DEYRON ran the original versions on its code, but that gave no clear result.',
+    next: ['Read what changed in the tests, and decide whether it was intended.', AGAIN],
+  }),
   'tests-removed': () => ({
     title: 'Passes, but it removed tests',
     why: 'The tests that are left all pass. But this branch deleted tests, so passing proves less than it did before.',
@@ -102,6 +112,11 @@ const EXPLANATIONS = {
     title: 'Passes, but with your installed packages',
     why: 'This branch changes the packages the project uses, but the tests ran with the ones you already have.',
     next: ['Install the new packages, then run the check again.'],
+  }),
+  'packages-differ': () => ({
+    title: 'Tested with the wrong packages',
+    why: 'The tests fail, but they used the packages you already have. This branch changes which packages the project has, so that alone can be the reason.',
+    next: ['Install the packages for each branch with a setup command, and run the check again.'],
   }),
   'base-unhealthy': () => ({
     title: 'Main has to be fixed first',
@@ -160,10 +175,10 @@ const EXPLANATIONS = {
 const DECIDING = {
   blocked: ['base-conflict', 'check-failed', 'branch-conflict', 'breaks-together'],
   'needs-decision': [
-    'unstable', 'check-timed-out', 'setup-failed', 'parent-needs-decision', 'together-uncertain', 'base-outdated', 'tests-removed', 'tests-skipped', 'tests-focused',
+    'unstable', 'check-timed-out', 'setup-failed', 'parent-needs-decision', 'together-uncertain', 'base-outdated', 'original-tests-fail', 'original-tests-unclear', 'tests-removed', 'tests-skipped', 'tests-focused',
     'assertion-always-true', 'check-weakened', 'fewer-tests-ran', 'dependencies-changed',
   ],
-  unverified: ['could-not-run', 'no-tests-ran', 'tests-unknown', 'not-trusted', 'base-unhealthy', 'no-check', 'already-in-base', 'stale-evidence', 'not-run'],
+  unverified: ['could-not-run', 'packages-differ', 'no-tests-ran', 'tests-unknown', 'not-trusted', 'base-unhealthy', 'no-check', 'already-in-base', 'stale-evidence', 'not-run'],
 };
 
 /** Why a branch has its status, what to do about it, and the evidence for each check. */
@@ -231,7 +246,7 @@ function checksOf(branch, report, { reason, alerts, notices, inPlan, together, c
       : inPlan && together && companions.length ? ['pass', 'Passes together with the others', broken ? `Without ${broken}, which has to wait` : `With ${list(companions)}`]
       : reason('together-uncertain') ? ['warn', 'Unclear with the others', 'No branch is blamed']
       : ['none', 'Tests with the others', 'Not run'],
-    alerts.length ? ['warn', alerts.every((alert) => alert.code === 'dependencies-changed') ? 'Changed packages' : 'Removed or weakened tests', alerts.map((alert) => alert.message).join('. ')]
+    alerts.length ? ['warn', alerts.every((alert) => alert.code === 'dependencies-changed') ? 'Changed packages' : 'Changed, removed or weakened tests', alerts.map((alert) => alert.message).join('. ')]
       : notices.length ? ['note', 'Test changes to read', notices.map((notice) => notice.message).join('. ')]
       : ['pass', 'No removed or weakened tests found', ''],
   ].map(([state, label, note]) => ({ state, label, note }));

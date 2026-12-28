@@ -79,6 +79,9 @@ const TEST_PATH =
 const CHECK_CONFIG =
   /(?:^|\/)(?:jest|vitest|playwright|cypress|karma|ava|stryker)\.config\.[^/]+$|(?:^|\/)(?:pytest\.ini|tox\.ini|noxfile\.py|conftest\.py|\.mocharc[^/]*|codecov\.ya?ml|\.coveragerc)$|(?:^|\/)\.github\/workflows\/[^/]+$|(?:^|\/)\.gitlab-ci\.yml$/i;
 
+/** Files that can hold test settings, but mostly hold something else. They count only when they weaken the check. */
+const SHARED_CONFIG = /(?:^|\/)(?:vite\.config\.[^/]+|pyproject\.toml|setup\.cfg|makefile|justfile|package\.json)$/i;
+
 export const isTestPath = (path: string): boolean => TEST_PATH.test(path);
 export const isCheckConfig = (path: string): boolean => CHECK_CONFIG.test(path);
 
@@ -88,7 +91,7 @@ export function needsContent(path: string): boolean {
     (isTestPath(path) && LANGUAGES.some((language) => language.files.test(path))) ||
     // Rust keeps unit tests inside source files.
     /\.rs$/i.test(path) ||
-    /(?:^|\/)package\.json$/.test(path) ||
+    SHARED_CONFIG.test(path) ||
     isCheckConfig(path)
   );
 }
@@ -141,7 +144,7 @@ const named = (titles: string[]) =>
 export function findTampering(changes: FileChange[]): Finding[] {
   const findings: Finding[] = [];
   const tests = changes
-    .filter((change) => needsContent(change.path) && !/package\.json$/.test(change.path) && !isCheckConfig(change.path))
+    .filter((change) => needsContent(change.path) && !SHARED_CONFIG.test(change.path) && !isCheckConfig(change.path))
     .map((change) => ({
       change,
       before: count(change.previousPath, change.before),
@@ -229,6 +232,7 @@ export function findTampering(changes: FileChange[]): Finding[] {
   const weakened = [
     ...changes.filter((change) => isCheckConfig(change.path) && configWeakened(change)),
     ...scripts.filter(scriptWeakened),
+    ...changes.filter((change) => SHARED_CONFIG.test(change.path) && !scripts.includes(change) && sharedConfigWeakened(change)),
   ].map((change) => change.path);
   if (weakened.length) {
     findings.push({ level: 'alert', code: 'check-weakened', message: 'Makes the project check less than before', files: weakened });
@@ -244,6 +248,9 @@ export function findTampering(changes: FileChange[]): Finding[] {
 /** Settings that let a failing or missing test go unnoticed. */
 const LENIENT =
   /\|\|\s*(?:true|:|exit 0)|;\s*(?:true|exit 0)\b|continue-on-error:\s*true|\bif:\s*(?:false|\$\{\{\s*false\s*\}\})|pass-?with-?no-?tests|allow_failure:\s*true|testPathIgnorePatterns|--ignore(?:-glob)?\b|--deselect\b|\bexclude\s*:|\bcollect_ignore/gi;
+/** The same for files with other settings too, where a word such as "exclude" says nothing about tests. */
+const SHARED_LENIENT =
+  /pass-?with-?no-?tests"?\s*[:=]?\s*(?:true)?|testPathIgnorePatterns|--ignore(?:-glob)?\b|--deselect\b|^\t@?-.*\b(?:test|jest|vitest|pytest)\b|\b(?:test\w*|jest|vitest|pytest)\b.*\|\|\s*(?:true|:|exit 0)/gim;
 /** A command in a workflow that checks something. */
 const CHECK_COMMAND = /\b(?:test\w*|lint\w*|type-?check\w*|tsc|jest|vitest|pytest|playwright|cypress|clippy|mypy|ruff|eslint)\b/i;
 
@@ -257,6 +264,23 @@ function configWeakened(change: FileChange): boolean {
   const commands = (text: string) =>
     text.split(/\r?\n/).map((line) => line.trim()).filter((line) => !/^(?:#|-?\s*name:)/.test(line) && CHECK_COMMAND.test(line));
   return commands(change.after).length < commands(change.before).length;
+}
+
+function sharedConfigWeakened({ path, before, after }: FileChange): boolean {
+  if (before === null || after === null) return false;
+  // The scripts of a package.json are judged on their own.
+  const text = (content: string) => (/package\.json$/i.test(path) ? testSettings(content) : content);
+  const amount = (content: string) => [...text(content).matchAll(SHARED_LENIENT)].length;
+  return amount(after) > amount(before);
+}
+
+function testSettings(content: string): string {
+  try {
+    const { jest, vitest, mocha, ava } = JSON.parse(content) as Record<string, unknown>;
+    return JSON.stringify([jest, vitest, mocha, ava]);
+  } catch {
+    return '';
+  }
 }
 
 const isTestScript = (name: string) => /^(?:pre|post)?test(?::|$)/.test(name);

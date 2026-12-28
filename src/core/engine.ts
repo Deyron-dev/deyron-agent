@@ -1,13 +1,15 @@
-import { join } from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { isDependencyFile, rankAttention, type ChangedFile } from './attention.ts';
 import { countFiles, discover, findLeftOut, openRepository, readRefs, resolveBase, type Candidate } from './discover.ts';
-import { describeLinks, evidenceKey, EvidenceStore, type Recipe } from './evidence.ts';
+import { evidenceKey, EvidenceStore, type Recipe } from './evidence.ts';
 import { checkFreshness } from './freshness.ts';
-import { mapLimit, START_DELAYS_MS, StartError } from './git.ts';
-import { checkLink, findChange, openLink, type LinkedFolder, type Snapshot } from './links.ts';
-import { classifyFault, countFailures, countTests, runCommand, tail } from './runner.ts';
-import { findTampering, needsContent, type FileChange } from './tamper.ts';
+import { GitError, mapLimit, START_DELAYS_MS, StartError } from './git.ts';
+import { checkLink, describe, findChange, fingerprint, inside, openLinks, type LinkedFolder, type Snapshot } from './links.ts';
+import { findEditableFolders } from './python.ts';
+import { classifyFault, countFailures, countingTip, countTests, failedNames, runCommand, tail } from './runner.ts';
+import { findTampering, isTestPath, needsContent, type FileChange } from './tamper.ts';
 import {
   REPORT_SCHEMA,
   type Attempt,
@@ -40,6 +42,10 @@ interface Work {
   /** Commit in the scratch repository: base plus this branch. Null when they conflict. */
   merged: string | null;
   evidence: Evidence | null;
+  /** Existing test files that this branch changed, and the run with their original versions. */
+  originals: { files: string[]; evidence: Evidence | null } | null;
+  /** Changes which packages the project has, or where they are. */
+  packagesDiffer: boolean;
   inBase: boolean;
   /** False when its code must not run, because it came from a remote. */
   mayRun: boolean;
@@ -53,15 +59,15 @@ export async function inspect(options: InspectOptions): Promise<Report> {
   const started = performance.now();
   const emit = options.onEvent ?? (() => {});
   const check = options.check?.trim() || null;
-  const links = [...new Set(options.links ?? [])];
 
   emit({ type: 'phase', phase: 'discover' });
   const repo = await openRepository(options.repository);
   // Stops early when a linked folder cannot be used, because that is not the fault of any branch.
-  const folders = await Promise.all(links.map((link) => openLink(repo.root, link)));
+  const folders = await openLinks(repo.root, options.links ?? []);
+  const links = folders.map((folder) => folder.name);
   // Recorded before anything else reads the folders, so that a change during the run is always noticed.
   const installed = new Map<LinkedFolder, Snapshot>();
-  if (check && options.run !== false) for (const folder of folders) installed.set(folder, await checkLink(folder));
+  if (check) for (const folder of folders) installed.set(folder, await (options.run === false ? describe(folder.source) : checkLink(folder)));
   const refsBefore = await readRefs(repo);
   const base = await resolveBase(repo, options.base);
   const { freshness, warning } = await checkFreshness(repo, base, options.askServer ?? false);
@@ -69,6 +75,8 @@ export async function inspect(options: InspectOptions): Promise<Report> {
   const leftOut = options.branches?.length ? [] : await findLeftOut(repo, base, candidates, options.refPrefixes);
   const store = await EvidenceStore.open(options.storeDir ?? join(repo.commonDir, 'deyron'));
   const variables = chooseVariables(options.env);
+  const roots = [...new Set([repo.root, await realpath(repo.root), ...repo.worktrees])];
+  const python = check ? await findEditableFolders(variables.env, roots) : [];
   const bench = await Workbench.open(repo);
 
   try {
@@ -77,24 +85,24 @@ export async function inspect(options: InspectOptions): Promise<Report> {
           check,
           setup: options.setup?.trim() || null,
           links,
-          linkState: await describeLinks(repo.root, links),
+          linkState: fingerprint(installed) + (python.length ? `|python|${python.join('|')}` : ''),
           variables: variables.fingerprint,
         }
       : null;
-    const checker = new Checker(bench, store, recipe, installed, options, variables, base);
+    const checker = new Checker(bench, store, recipe, installed, options, variables, base, { roots, python });
 
     emit({ type: 'phase', phase: 'compare' });
     const parents = await findParents(bench, base.commit, candidates);
     const work = await mapLimit(candidates, GIT_JOBS, async (candidate) => {
       const item: Work = {
         candidate, parent: parents.get(candidate) ?? null, files: [], changedLines: 0, findings: [], reasons: [],
-        merged: null, evidence: null, inBase: false, mayRun: candidate.local || options.trustRemote === true,
+        merged: null, evidence: null, originals: null, packagesDiffer: false, inBase: false, mayRun: candidate.local || options.trustRemote === true,
       };
       try {
         await compare(bench, base.commit, item, links);
       } catch (error) {
         // A computer problem with one branch leaves that branch without a result, not the others.
-        if (!(error instanceof StartError)) throw error;
+        if (!(error instanceof StartError || error instanceof GitError)) throw error;
         item.merged = null;
         item.reasons = [{ code: 'could-not-run', message: `Could not be compared: ${error.message}` }];
       }
@@ -115,10 +123,14 @@ export async function inspect(options: InspectOptions): Promise<Report> {
         if (options.run !== false && item.evidence && item.evidence.outcome !== 'could-not-run') {
           store.noteBranch(name, { commit, base: base.commit, key: item.evidence.key, at: new Date().toISOString() });
         }
+        if (item.evidence?.outcome === 'passed') await checkOriginals(bench, checker, item, base.commit);
       });
     }
-    const unjudged = mergeable.map((item) => ({ item, reasons: [...item.reasons], findings: [...item.findings] }));
-    for (const item of mergeable) judgeAlone(item, base.commit, baseEvidence, freshness, check, store);
+    const unjudged = mergeable.map((item) => ({ item, reasons: [...item.reasons], findings: item.findings.map((finding) => ({ ...finding })) }));
+    for (const item of mergeable) {
+      judgeAlone(item, base.commit, baseEvidence, freshness, check, store);
+      judgeOriginals(item, baseEvidence);
+    }
 
     emit({ type: 'phase', phase: 'together' });
     let together = await combine(bench, checker, mergeable, conflicts, baseEvidence);
@@ -128,7 +140,7 @@ export async function inspect(options: InspectOptions): Promise<Report> {
       // The results may describe different packages, so all of them go and every branch is judged again without one.
       baseEvidence = { ...baseEvidence, outcome: 'could-not-run', problem: checker.changed, outputTail: '' };
       checker.combinations.length = 0;
-      for (const { item, reasons, findings } of unjudged) Object.assign(item, { reasons, findings, evidence: null });
+      for (const { item, reasons, findings } of unjudged) Object.assign(item, { reasons, findings, evidence: null, originals: null });
       for (const item of mergeable) judgeAlone(item, base.commit, baseEvidence, freshness, check, store);
       together = await combine(bench, checker, mergeable, conflicts, baseEvidence);
       order = await checkOrder(bench, checker, together, baseEvidence, false);
@@ -193,6 +205,14 @@ function changedRefs(before: Map<string, string>, after: Map<string, string>): s
 /** Attempts that may end in a computer problem before DEYRON gives up without a result. */
 const MAX_FAULTS = START_DELAYS_MS.length + 1;
 
+/** Folders of the user that a check could reach instead of the branch's files. */
+interface Places {
+  /** Every working copy of the repository. */
+  roots: string[];
+  /** Folders inside the repository that Python loads packages from. */
+  python: string[];
+}
+
 /** Runs the project's check on a commit, or reuses a result for identical content. */
 class Checker {
   runs = 0;
@@ -208,12 +228,14 @@ class Checker {
   private readonly options: InspectOptions;
   private readonly variables: Variables;
   private readonly base: { name: string; commit: string };
+  private readonly places: Places;
   private readonly active = new Map<string, Promise<Evidence>>();
 
   constructor(
     bench: Workbench, store: EvidenceStore, recipe: Recipe | null, installed: Map<LinkedFolder, Snapshot>, options: InspectOptions, variables: Variables,
-    base: { name: string; commit: string },
+    base: { name: string; commit: string }, places: Places,
   ) {
+    this.places = places;
     this.bench = bench;
     this.store = store;
     this.recipe = recipe;
@@ -223,27 +245,27 @@ class Checker {
     this.base = base;
   }
 
-  /** Checks `commit`, which is the base with `group` merged into it. */
-  async evaluate(commit: string, group: Work[]): Promise<Evidence | null> {
-    const evidence = await this.find(commit, group);
+  /** Checks `commit`, which is the base with `group` merged into it. `testsFrom` names a commit whose tests were put back. */
+  async evaluate(commit: string, group: Work[], testsFrom?: string): Promise<Evidence | null> {
+    const evidence = await this.find(commit, group, testsFrom);
     if (evidence && group.length > 1 && !this.combinations.some((item) => item.key === evidence.key)) this.combinations.push(evidence);
     return evidence;
   }
 
-  private async find(commit: string, group: Work[]): Promise<Evidence | null> {
+  private async find(commit: string, group: Work[], testsFrom?: string): Promise<Evidence | null> {
     if (!this.recipe) return null;
     const recipe = this.recipe;
     const tree = await this.bench.treeOf(commit);
     const key = evidenceKey(tree, recipe);
 
     const running = this.active.get(key);
-    if (running) return this.reuse(await running, group);
+    if (running) return this.reuse(await running, group, testsFrom);
     const stored = this.store.get(key);
     // Only a pass is reused. Something outside the code may have caused a failure, and may be gone by now.
-    if (stored && (this.options.run === false || (stored.outcome === 'passed' && !this.options.fresh))) return this.reuse(stored, group);
+    if (stored && (this.options.run === false || (stored.outcome === 'passed' && !this.options.fresh))) return this.reuse(stored, group, testsFrom);
     if (this.options.run === false) return null;
 
-    const job = this.execute(commit, tree, key, recipe, group);
+    const job = this.execute(commit, tree, key, recipe, group, testsFrom);
     this.active.set(key, job);
     return job;
   }
@@ -264,18 +286,19 @@ class Checker {
     }
   }
 
-  private describe(group: Work[]): Tested {
-    return { base: this.base.commit, branches: group.map(({ candidate: { name, commit } }) => ({ name, commit })) };
+  private describe(group: Work[], testsFrom?: string): Tested {
+    const branches = group.map(({ candidate: { name, commit } }) => ({ name, commit }));
+    return { base: this.base.commit, branches, ...(testsFrom && { testsFrom }) };
   }
 
-  private label(group: Work[]): string {
-    return group.length ? names(group).join(' + ') : this.base.name;
+  private label(group: Work[], testsFrom?: string): string {
+    return (group.length ? names(group).join(' + ') : this.base.name) + (testsFrom ? ' (original tests)' : '');
   }
 
-  private reuse(evidence: Evidence, group: Work[]): Evidence {
+  private reuse(evidence: Evidence, group: Work[], testsFrom?: string): Evidence {
     this.reused++;
-    this.options.onEvent?.({ type: 'run-finished', label: this.label(group), outcome: evidence.outcome, durationMs: 0, reused: true });
-    return { ...evidence, reused: true, tested: this.describe(group), firstTested: evidence.firstTested ?? evidence.tested };
+    this.options.onEvent?.({ type: 'run-finished', label: this.label(group, testsFrom), outcome: evidence.outcome, durationMs: 0, reused: true });
+    return { ...evidence, reused: true, tested: this.describe(group, testsFrom), firstTested: evidence.firstTested ?? evidence.tested };
   }
 
   /** Compares the linked folders with what they were at the start. */
@@ -290,8 +313,8 @@ class Checker {
     }
   }
 
-  private async execute(commit: string, tree: string, key: string, recipe: Recipe, group: Work[]): Promise<Evidence> {
-    const label = this.label(group);
+  private async execute(commit: string, tree: string, key: string, recipe: Recipe, group: Work[], testsFrom?: string): Promise<Evidence> {
+    const label = this.label(group, testsFrom);
     this.options.onEvent?.({ type: 'run-started', label });
     const attempts: Attempt[] = [];
     const count = (outcome: Outcome) => attempts.filter((attempt) => attempt.outcome === outcome).length;
@@ -336,7 +359,7 @@ class Checker {
       setup: recipe.setup && this.variables.hide(recipe.setup),
       links: recipe.links,
       environment: { platform: process.platform, arch: process.arch, node: process.version, passedVariables: this.variables.passed },
-      tested: this.describe(group),
+      tested: this.describe(group, testsFrom),
       firstTested: null,
       attempts,
       failedBefore: result.outcome !== 'passed' ? null
@@ -355,6 +378,21 @@ class Checker {
     const { outcome, durationMs } = evidence;
     this.options.onEvent?.({ type: 'run-finished', label, outcome, durationMs, reused: false });
     return evidence;
+  }
+
+  /** The variables for a run in `folder`, with places that would lead back to the user's own files changed. */
+  private environment(folder: string): NodeJS.ProcessEnv {
+    const env = { ...this.variables.env };
+    const name = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+    // `npx` and `npm run` put the project's own tools here. A workspace tool there runs the user's version of it.
+    env[name] = (env[name] ?? '').split(delimiter).map((entry) => {
+      const own = /[\\/]node_modules[\\/]\.bin[\\/]?$/.test(entry) ? inside(this.places.roots, entry) : null;
+      return own === null ? entry : join(folder, own);
+    }).join(delimiter);
+    if (this.places.python.length) {
+      env['PYTHONPATH'] = [...this.places.python.map((place) => join(folder, place)), ...(env['PYTHONPATH'] ? [env['PYTHONPATH']] : [])].join(delimiter);
+    }
+    return env;
   }
 
   private async attempt(commit: string, recipe: Recipe): Promise<Attempt> {
@@ -378,7 +416,7 @@ class Checker {
     }
     this.runs++;
     const timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const start = (command: string) => runCommand(command, { cwd: folder.path, timeoutMs, signal, env: this.variables.env });
+    const start = (command: string) => runCommand(command, { cwd: folder.path, timeoutMs, signal, env: this.environment(folder.path) });
     try {
       if (recipe.setup) {
         const setup = await start(recipe.setup);
@@ -464,7 +502,17 @@ function withoutInherited(conflicts: PairIssue[], work: Work[]): PairIssue[] {
 
 async function compare(bench: Workbench, base: string, item: Work, links: string[]): Promise<void> {
   const { candidate, parent } = item;
+  const missing = await bench.missingFiles(candidate.commit);
+  if (missing) {
+    const message = `This is a partial clone, and ${countFiles(missing)} of this branch ${missing === 1 ? 'was' : 'were'} never fetched. DEYRON does not download anything. Check the branch out once, or use a full clone`;
+    item.reasons.push({ code: 'could-not-run', message });
+    return;
+  }
   const ancestor = await bench.mergeBase(base, candidate.commit);
+  if (!ancestor && bench.shallow) {
+    item.reasons.push({ code: 'could-not-run', message: 'This is a shallow clone, so the history that this branch shares with the base is missing. Run: git fetch --unshallow' });
+    return;
+  }
   if (!ancestor) {
     item.reasons.push({ code: 'base-conflict', message: 'Shares no history with the base branch' });
     return;
@@ -481,8 +529,12 @@ async function compare(bench: Workbench, base: string, item: Work, links: string
     return { path: file.path, previousPath: file.previousPath, before, after };
   });
   item.findings = findTampering(changes);
-  const dependencies = item.files.filter((file) => isDependencyFile(file.path)).map((file) => file.path);
-  if (links.length && dependencies.length) {
+  const dependencies = [
+    ...item.files.filter((file) => isDependencyFile(file.path)).map((file) => file.path),
+    ...changes.filter((change) => /(?:^|\/)package\.json$/.test(change.path) && packagesOf(change.before, change.previousPath) !== packagesOf(change.after, change.path)).map((change) => change.path),
+  ];
+  item.packagesDiffer = links.length > 0 && dependencies.length > 0;
+  if (item.packagesDiffer) {
     item.findings.push({
       level: 'alert',
       code: 'dependencies-changed',
@@ -505,6 +557,32 @@ async function compare(bench: Workbench, base: string, item: Work, links: string
     item.inBase = true;
     item.reasons.push({ code: 'already-in-base', message: 'The base branch already contains these changes' });
   }
+}
+
+/** The parts of a package.json that decide what an install puts where. */
+function packagesOf(content: string | null, path: string): string {
+  if (content === null) return '';
+  try {
+    const { name, main, exports, bin, workspaces, dependencies, devDependencies, optionalDependencies, peerDependencies } = JSON.parse(content) as Record<string, unknown>;
+    return JSON.stringify([path, name, main, exports, bin, workspaces, dependencies, devDependencies, optionalDependencies, peerDependencies]);
+  } catch {
+    return content;
+  }
+}
+
+/**
+ * A pass means little when the branch also changed the tests. So the tests that existed before run
+ * once more on the new code. If they fail, a person has to say which of the two is right.
+ */
+async function checkOriginals(bench: Workbench, checker: Checker, item: Work, base: string): Promise<void> {
+  // A file that only moved still contains the same tests.
+  const files = item.files
+    .filter((file) => !['A', 'C'].includes(file.status) && !(file.status === 'R' && file.lines === 0) && isTestPath(file.previousPath))
+    .map((file) => file.previousPath);
+  if (!files.length) return;
+  const from = item.parent?.commit ?? base;
+  const commit = await bench.withFilesFrom(item.merged as string, from, new Set(files));
+  if (commit) item.originals = { files, evidence: await checker.evaluate(commit, [item], from) };
 }
 
 async function changedFiles(bench: Workbench, from: string, to: string): Promise<ChangedFile[]> {
@@ -587,7 +665,9 @@ function judgeAlone(
           : 'the check or its environment has changed since then';
     return add('stale-evidence', `Last checked at commit ${last.commit.slice(0, 8)}, but ${cause}`);
   }
-  if (evidence.outcome === 'failed') {
+  if (evidence.outcome === 'failed' && item.packagesDiffer) {
+    add('packages-differ', 'The check fails, but it used your installed packages, and this branch changes which packages the project has. That can be the only reason. Use --setup instead of --link to install them for each branch');
+  } else if (evidence.outcome === 'failed') {
     add('check-failed', evidence.exitCode === 0
       ? `The command reports success once merged, but its output shows ${evidence.failedTests} failed test${evidence.failedTests === 1 ? '' : 's'}`
       : `The check fails once merged (exit code ${evidence.exitCode})`);
@@ -595,7 +675,10 @@ function judgeAlone(
   else if (evidence.outcome === 'timed-out') add('check-timed-out', 'The check did not finish in time');
   else if (evidence.outcome === 'setup-failed') add('setup-failed', 'The setup command failed');
   else if (evidence.outcome === 'unstable') add('unstable', 'The check failed, then passed on an identical second run');
-  else if (!evidence.tests) add('tests-unknown', 'The command succeeded, but DEYRON could not see that any test ran');
+  else if (!evidence.tests) {
+    const tip = countingTip(evidence.outputTail);
+    add('tests-unknown', `The command succeeded, but DEYRON could not see that any test ran${tip ? `. ${tip}` : ''}`);
+  }
   else if (evidence.tests.executed === 0) add('no-tests-ran', 'The command succeeded, but no tests ran');
   if (evidence.outcome === 'passed' && freshness.status === 'outdated') add('base-outdated', `Checked against an old base: ${freshness.message}`);
   if (evidence.failedBefore) {
@@ -614,6 +697,34 @@ function judgeAlone(
       message: `Only ${now} tests ran, down from ${before} on the base branch`,
       files: [],
     });
+  }
+}
+
+/** Adds what the run with the original tests says about this branch. */
+function judgeOriginals(item: Work, baseEvidence: Evidence | null): void {
+  if (item.evidence?.outcome !== 'passed' || !item.originals) return;
+  const { files, evidence } = item.originals;
+  if (!evidence) {
+    item.reasons.push({ code: 'not-run', message: 'This branch changes existing tests, and the original ones have not been run on its code yet' });
+    return;
+  }
+  const what = `the original version of ${files.length === 1 ? 'the test file' : `the ${files.length} test files`} it changed or deleted`;
+  const expected = baseEvidence?.tests?.executed ?? 0;
+  const ran = evidence.tests?.executed ?? 0;
+  const failing = failedNames(evidence.outputTail).slice(0, 3);
+  if (evidence.outcome === 'failed') {
+    item.findings.unshift({ level: 'alert', code: 'original-tests-fail', files, message: `Passes its own tests, but fails ${what}${failing.length ? `: ${failing.map((name) => `"${name}"`).join(', ')}` : ''}` });
+  } else if (evidence.outcome !== 'passed' || !ran || ran < expected) {
+    item.findings.push({ level: 'alert', code: 'original-tests-unclear', files, message: `There is no clear result with ${what}` });
+  } else {
+    item.findings.push({ level: 'notice', code: 'original-tests-pass', files, message: `Also passes ${what}` });
+    // Several tests can become one with a list of cases. If as many still run, nothing was lost.
+    const removed = item.findings.find((finding) => finding.code === 'tests-removed');
+    const deleted = item.files.some((file) => file.status === 'D' && removed?.files.includes(file.path));
+    if (removed && !deleted && (item.evidence.tests?.executed ?? 0) >= expected) {
+      removed.level = 'notice';
+      removed.message += '. As many tests ran as before';
+    }
   }
 }
 
@@ -933,7 +1044,7 @@ async function findPartner(bench: Workbench, checker: Checker, item: Work, partn
 
 const BLOCKING = new Set<Reason['code']>(['base-conflict', 'branch-conflict', 'breaks-together', 'check-failed']);
 /** No proof either way. No alert or decision can make up for that. */
-const NO_RESULT = new Set<Reason['code']>(['could-not-run', 'no-tests-ran', 'tests-unknown', 'not-trusted']);
+const NO_RESULT = new Set<Reason['code']>(['could-not-run', 'packages-differ', 'no-tests-ran', 'tests-unknown', 'not-trusted']);
 const DECISION = new Set<Reason['code']>([
   'unstable', 'check-timed-out', 'setup-failed', 'parent-needs-decision', 'together-uncertain', 'base-outdated',
 ]);
@@ -972,6 +1083,7 @@ function toBranchReport(item: Work, sharedWith: (path: string) => number): Branc
     findings: item.findings,
     attention: rankAttention(item.files, alertFiles, sharedWith),
     evidence: item.evidence,
+    originalTests: item.originals,
   };
 }
 

@@ -1,5 +1,7 @@
 # Interview script
 
+> Kept as a record. The interviews were stopped on 2026-12-27.
+
 For 10 developers, one at a time, 20 minutes each. The goal is to learn whether this
 problem is real for them, not to convince them.
 

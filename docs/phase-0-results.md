@@ -1,5 +1,8 @@
 # Phase 0 results
 
+> Kept as a record of what was tried with the prototype on 2026-12-26. Several limitations below were
+> fixed since: see [how it works](how-it-works.md) for the current ones. The interviews were stopped.
+
 Date: 2026-12-26. Windows 10, Node 26.15.1, Git 2.56.1. Cost: $0.
 
 ## Were the criteria met?

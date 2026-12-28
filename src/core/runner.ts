@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { TestCounts } from './types.ts';
 import { cleanEnv, WINDOWS_FAULTS } from './git.ts';
+import { plainText } from './text.ts';
 
 export interface RunResult {
   exitCode: number | null;
@@ -107,90 +108,138 @@ export function runCommand(
   });
 }
 
-const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
-
 export function tail(output: string, lines = 40): string {
-  return output.replace(ANSI, '').replace(/\r\n/g, '\n').trimEnd().split('\n').slice(-lines).join('\n');
+  return plainText(output).trimEnd().split('\n').slice(-lines).join('\n');
 }
 
-/** Reads test totals from common runners. Returns null rather than guessing. */
-export function countTests(output: string): TestCounts | null {
-  const text = output.replace(ANSI, '').replace(/\r\n/g, '\n');
-  const sum = (pattern: RegExp): number | null => {
-    let total: number | null = null;
-    for (const match of text.matchAll(pattern)) total = (total ?? 0) + Number(match[1]);
-    return total;
+interface Totals extends TestCounts {
+  failed: number;
+}
+
+type Reader = (text: string) => Totals | null;
+
+function sum(text: string, pattern: RegExp): number {
+  let total = 0;
+  for (const match of text.matchAll(pattern)) total += Number(match[1]);
+  return total;
+}
+
+/** Adds up "3 passed, 1 failed" on every matching line. The three patterns name the words that count. */
+function fromWords(lines: RegExp, ran: RegExp, skipped: RegExp, failed: RegExp): Reader {
+  return (text) => {
+    const found = [...text.matchAll(lines)];
+    if (!found.length) return null;
+    const totals = { executed: 0, skipped: 0, failed: 0 };
+    for (const [, line = ''] of found) {
+      for (const [, amount, word = ''] of line.matchAll(/(\d+) ([a-z]+)/g)) {
+        if (ran.test(word)) totals.executed += Number(amount);
+        if (skipped.test(word)) totals.skipped += Number(amount);
+        if (failed.test(word)) totals.failed += Number(amount);
+      }
+    }
+    return totals;
   };
+}
 
+/** For summaries that name each number, such as "Tests run: 5, Failures: 1". */
+function fromTotals(lines: RegExp, total: RegExp, skipped: RegExp, failed: RegExp): Reader {
+  return (text) => {
+    const found = [...text.matchAll(lines)].map((match) => match[0]).join('\n');
+    if (!count(found, total)) return null;
+    const left = sum(found, skipped);
+    return { executed: sum(found, total) - left, skipped: left, failed: sum(found, failed) };
+  };
+}
+
+/** One reader for each test runner. The first that recognises its summary decides. */
+const READERS: Reader[] = [
   // node:test
-  const nodeTotal = sum(/^(?:#|ℹ) tests (\d+)$/gm);
-  if (nodeTotal !== null) {
-    const skipped = (sum(/^(?:#|ℹ) skipped (\d+)$/gm) ?? 0) + (sum(/^(?:#|ℹ) todo (\d+)$/gm) ?? 0);
-    return { executed: nodeTotal - skipped, skipped };
-  }
-
+  fromTotals(/^(?:#|ℹ) (?:tests|skipped|todo|fail|cancelled) \d+$/gm, /tests (\d+)/g, /(?:skipped|todo) (\d+)/g, /(?:fail|cancelled) (\d+)/g),
   // Jest and Vitest
-  const summaries = [...text.matchAll(/^\s*Tests:?\s+(.*(?:passed|failed|skipped|todo|pending).*)$/gm)];
-  if (summaries.length) {
-    const counts = { executed: 0, skipped: 0 };
-    for (const [, line = ''] of summaries) {
-      for (const [, amount, kind] of line.matchAll(/(\d+) (passed|failed|skipped|todo|pending)/g)) {
-        counts[kind === 'passed' || kind === 'failed' ? 'executed' : 'skipped'] += Number(amount);
-      }
-    }
-    return counts;
-  }
-
+  fromWords(/^\s*Tests:?\s+(.*(?:passed|failed|skipped|todo|pending).*)$/gm, /^(?:passed|failed)$/, /^(?:skipped|todo|pending)$/, /^failed$/),
   // pytest
-  const pytest = [...text.matchAll(/^=*\s*((?:\d+ \w+(?:, )?)+) in [\d.]+s.*$/gm)];
-  if (pytest.length) {
-    const counts = { executed: 0, skipped: 0 };
-    for (const [, line = ''] of pytest) {
-      for (const [, amount, kind] of line.matchAll(/(\d+) (\w+)/g)) {
-        if (kind === 'passed' || kind === 'failed') counts.executed += Number(amount);
-        else if (kind === 'skipped' || kind === 'xfailed' || kind === 'deselected') counts.skipped += Number(amount);
-      }
-    }
-    return counts;
-  }
-  if (/^=*\s*no tests ran in /m.test(text)) return { executed: 0, skipped: 0 };
-
+  fromWords(/^=*\s*((?:\d+ \w+(?:, )?)+) in [\d.]+s.*$/gm, /^(?:passed|failed)$/, /^(?:skipped|xfailed|deselected)$/, /^(?:failed|errors?)$/),
+  (text) => (/^=*\s*no tests ran in /m.test(text) ? { executed: 0, skipped: 0, failed: 0 } : null),
+  // Bun
+  (text) => (/^\s*Ran \d+ tests? across \d+ files?/m.test(text) ? {
+    executed: sum(text, /^\s*(\d+) (?:pass|fail)$/gm), skipped: sum(text, /^\s*(\d+) (?:skip|todo)$/gm), failed: sum(text, /^\s*(\d+) (?:fail|errors?)$/gm),
+  } : null),
   // unittest
-  const unittest = sum(/^Ran (\d+) tests? in /gm);
-  if (unittest !== null) {
-    const skipped = sum(/\bskipped=(\d+)/g) ?? 0;
-    return { executed: unittest - skipped, skipped };
-  }
-
+  (text) => {
+    if (!/^Ran \d+ tests? in /m.test(text)) return null;
+    const results = [...text.matchAll(/^(?:OK|FAILED) \((.*)\)$/gm)].map((match) => match[1]).join('\n');
+    const skipped = sum(results, /\bskipped=(\d+)/g);
+    return { executed: sum(text, /^Ran (\d+) tests? in /gm) - skipped, skipped, failed: sum(results, /\b(?:failures|errors)=(\d+)/g) };
+  },
   // cargo test
-  if (/^test result: /m.test(text)) {
-    const passed = sum(/^test result: .*?(\d+) passed/gm) ?? 0;
-    const failed = sum(/^test result: .*?(\d+) failed/gm) ?? 0;
-    return { executed: passed + failed, skipped: sum(/^test result: .*?(\d+) ignored/gm) ?? 0 };
-  }
-
+  fromWords(/^test result: (.*)$/gm, /^(?:passed|failed)$/, /^ignored$/, /^failed$/),
   // Mocha
-  const passing = sum(/^\s*(\d+) passing\b/gm);
-  if (passing !== null) {
-    return { executed: passing + (sum(/^\s*(\d+) failing\b/gm) ?? 0), skipped: sum(/^\s*(\d+) pending\b/gm) ?? 0 };
+  (text) => (/^\s*\d+ passing\b/m.test(text) ? {
+    executed: sum(text, /^\s*(\d+) (?:passing|failing)\b/gm), skipped: sum(text, /^\s*(\d+) pending\b/gm), failed: sum(text, /^\s*(\d+) failing\b/gm),
+  } : null),
+  // go test -v. Without -v, Go does not say how many tests ran.
+  (text) => (/^\s*--- (?:PASS|FAIL|SKIP): /m.test(text) ? {
+    executed: count(text, /^\s*--- (?:PASS|FAIL): /gm), skipped: count(text, /^\s*--- SKIP: /gm), failed: count(text, /^\s*--- FAIL: |^FAIL\t.*\[(?:build|setup) failed\]$/gm),
+  } : null),
+  // dotnet test, per project and as the newer single summary
+  fromTotals(/^\s*(?:Passed|Failed|Skipped)!\s+- Failed:.*$/gm, /Total:\s+(\d+)/g, /Skipped:\s+(\d+)/g, /Failed:\s+(\d+)/g),
+  fromTotals(/^\s*Test summary: total: \d+, failed: .*$/gm, /total: (\d+)/g, /skipped: (\d+)/g, /failed: (\d+)/g),
+  // Maven. Lines with a time are for one class, and are counted again in the total.
+  fromTotals(/^(?:\[\w+\]\s*)?Tests run: \d+, Failures: \d+, Errors: \d+, Skipped: \d+\s*$/gm, /run: (\d+)/g, /Skipped: (\d+)/g, /(?:Failures|Errors): (\d+)/g),
+  // Playwright
+  (text) => (/^\s*Running \d+ tests? using \d+ workers?/m.test(text) ? {
+    executed: sum(text, /^\s*(\d+) (?:passed|failed|flaky)\b/gm), skipped: sum(text, /^\s*(\d+) (?:skipped|did not run)\b/gm), failed: sum(text, /^\s*(\d+) failed\b/gm),
+  } : null),
+  // Deno
+  fromWords(/^(?:ok|FAILED) \| (.*\d+ failed.*)$/gm, /^(?:passed|failed)$/, /^ignored$/, /^failed$/),
+  // RSpec
+  (text) => (/^\d+ examples?, \d+ failures?/m.test(text) ? {
+    executed: sum(text, /^(\d+) examples?, /gm) - sum(text, /^\d+ examples?, .*?(\d+) pending/gm), skipped: sum(text, /^\d+ examples?, .*?(\d+) pending/gm),
+    failed: sum(text, /^\d+ examples?, (\d+) failures?/gm) + sum(text, /^\d+ examples?, .*?(\d+) errors? occurred/gm),
+  } : null),
+  // PHPUnit
+  (text) => (/^OK \(\d+ tests?, /m.test(text) ? { executed: sum(text, /^OK \((\d+) tests?, /gm), skipped: 0, failed: 0 } : null),
+  fromTotals(/^Tests: \d+, Assertions: \d+.*$/gm, /Tests: (\d+)/g, /(?:Skipped|Incomplete): (\d+)/g, /(?:Failures|Errors): (\d+)/g),
+  (text) => (/^No tests executed!$/m.test(text) ? { executed: 0, skipped: 0, failed: 0 } : null),
+];
+
+const count = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].length;
+
+/** Tools that run several packages put the package's name before every line. */
+const PREFIX = /^(?:@?[\w./-]+:[\w:.-]*test[\w:.-]*: |@?[\w./-]+ [\w:.-]*test[\w:.-]*: |\[(?:\d+|[\w@/.-]*test[\w@/:.-]*)\] )/gm;
+
+function readTotals(output: string): Totals | null {
+  const text = plainText(output).replace(PREFIX, '');
+  for (const read of READERS) {
+    const totals = read(text);
+    if (totals) return totals;
   }
   return null;
 }
 
+/** Reads test totals from common runners. Returns null rather than guessing. */
+export function countTests(output: string): TestCounts | null {
+  const totals = readTotals(output);
+  return totals && { executed: totals.executed, skipped: totals.skipped };
+}
+
 /** Failed tests according to the output. Returns null when no summary is recognised. */
 export function countFailures(output: string): number | null {
-  const text = output.replace(ANSI, '').replace(/\r\n/g, '\n');
-  const sum = (pattern: RegExp, from = text) => [...from.matchAll(pattern)].reduce((total, match) => total + Number(match[1]), 0);
-  if (/^(?:#|ℹ) tests \d+$/m.test(text)) return sum(/^(?:#|ℹ) (?:fail|cancelled) (\d+)$/gm);
-  const jest = [...text.matchAll(/^\s*Tests:?\s+(.*(?:passed|failed|skipped|todo|pending).*)$/gm)];
-  if (jest.length) return jest.reduce((total, match) => total + sum(/(\d+) failed/g, match[1]), 0);
-  const pytest = [...text.matchAll(/^=*\s*((?:\d+ \w+(?:, )?)+) in [\d.]+s.*$/gm)];
-  if (pytest.length) return pytest.reduce((total, match) => total + sum(/(\d+) (?:failed|errors?)\b/g, match[1]), 0);
-  if (/^Ran \d+ tests? in /m.test(text)) {
-    return [...text.matchAll(/^FAILED \((.*)\)$/gm)].reduce((total, match) => total + sum(/\b(?:failures|errors)=(\d+)/g, match[1]), 0);
-  }
-  if (/^test result: /m.test(text)) return sum(/^test result: .*?(\d+) failed/gm);
-  if (/^\s*\d+ passing\b/m.test(text)) return sum(/^\s*(\d+) failing\b/gm);
+  return readTotals(output)?.failed ?? null;
+}
+
+/** Names of failed tests, for the runners that print them in a way that is easy to recognise. */
+export function failedNames(output: string): string[] {
+  const text = plainText(output).replace(PREFIX, '');
+  const names = [...text.matchAll(/^\s*(?:✖|not ok \d+ -|●|--- FAIL:|FAILED) (.+?)(?: \([\d.]+m?s\)| - .*)?$/gm)].map((match) => (match[1] as string).trim());
+  return [...new Set(names)].filter((name) => name !== 'failing tests:' && !/^\(/.test(name));
+}
+
+/** What to change when a runner that DEYRON knows does not say how many tests ran. */
+export function countingTip(output: string): string | null {
+  const text = plainText(output).replace(PREFIX, '');
+  if (/^ok\s+\S+\s+(?:[\d.]+s|\(cached\))/m.test(text)) return 'Go names its tests only with -v: use go test -v ./...';
+  if (/^BUILD SUCCESSFUL in /m.test(text)) return 'Gradle does not print a test count by default. Set testLogging in the build, or add a task that prints one';
   return null;
 }
 
@@ -220,7 +269,7 @@ export function classifyFault(result: { exitCode: number | null; output: string 
   if (known) return known;
   // Some runners use the number of failed tests as their exit code.
   if ([9009, 127, 126].includes(exitCode) && countFailures(result.output) === null) return 'The command, or a program it needs, was not found';
-  const lines = result.output.replace(ANSI, '').split(/\r?\n/).map((line) => line.trim());
+  const lines = plainText(result.output).split('\n').map((line) => line.trim());
   for (const [pattern, meaning] of FAULT_LINES) if (lines.some((line) => pattern.test(line))) return meaning;
   if (usesNetwork && lines.some((line) => NETWORK_LINE.test(line))) return 'The network could not be reached';
   return null;

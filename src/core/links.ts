@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, stat, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { mapLimit } from './git.ts';
@@ -27,14 +28,36 @@ function within(folder: string, path: string): string | null {
   return inside === '..' || /^\.\.[\\/]/.test(inside) || isAbsolute(inside) ? null : inside;
 }
 
-export async function openLink(root: string, name: string): Promise<LinkedFolder> {
-  const path = resolve(root, name);
+/** `path` seen from the innermost of `roots` that contains it, or null. */
+export function inside(roots: string[], path: string): string | null {
+  const places = roots.map((root) => within(root, path)).filter((place) => place !== null);
+  return places.sort((a, b) => a.length - b.length)[0] ?? null;
+}
+
+/** Opens the named folder. The name is written in one way, so that `node_modules/` is not a second folder. */
+export async function openLink(root: string, given: string): Promise<LinkedFolder> {
+  const path = resolve(root, given);
   const inside = within(root, path);
-  if (!inside) throw new Error(`A linked folder must be inside the repository: ${name}`);
+  if (!inside) throw new Error(`A linked folder must be inside the repository: ${given}`);
+  const name = inside.replaceAll('\\', '/');
   const info = await stat(path).catch(() => null);
   if (!info) throw new Error(`Cannot link "${name}": it does not exist in ${root}`);
   if (!info.isDirectory()) throw new Error(`Cannot link "${name}": it is not a folder`);
   return { name, inside, source: await realpath(path), roots: [...new Set([root, await realpath(root)])] };
+}
+
+/** Opens every named folder once. Refuses one inside another, because it would be copied twice. */
+export async function openLinks(root: string, names: string[]): Promise<LinkedFolder[]> {
+  const folders: LinkedFolder[] = [];
+  for (const name of names) {
+    const folder = await openLink(root, name);
+    const same = (other: LinkedFolder) => relative(join(root, other.inside), join(root, folder.inside)) === '';
+    if (folders.some(same)) continue;
+    const outer = folders.find((other) => within(join(root, other.inside), join(root, folder.inside)) ?? within(join(root, folder.inside), join(root, other.inside)));
+    if (outer) throw new Error(`Cannot link both "${outer.name}" and "${folder.name}": one is inside the other. Name only the outer one`);
+    folders.push(folder);
+  }
+  return folders;
 }
 
 const refuse = (folder: LinkedFolder, why: string) =>
@@ -157,7 +180,14 @@ async function renameInLauncher(path: string, names: Array<[RegExp, string]>): P
   if (renamed !== text) await writeFile(path, renamed);
 }
 
-async function describe(top: string): Promise<Snapshot> {
+/** A fingerprint of the exact state of the folders. Any edit, install or removal in them changes it. */
+export function fingerprint(installed: Map<LinkedFolder, Snapshot>): string {
+  if (!installed.size) return '';
+  const state = [...installed].map(([folder, snapshot]) => [folder.name, [...snapshot].sort(([a], [b]) => (a < b ? -1 : 1))]);
+  return `state|${createHash('sha256').update(JSON.stringify(state)).digest('hex')}`;
+}
+
+export async function describe(top: string): Promise<Snapshot> {
   return new Map(await mapLimit(await walk(top), FILE_JOBS, async ({ path, kind }): Promise<[string, string]> => {
     if (kind === 'folder') return [path, kind];
     if (kind === 'link') return [path, `link ${await readlink(join(top, path))}`];
