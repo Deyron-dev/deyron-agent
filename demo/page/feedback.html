@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Private notes from developer interviews.">
+  <title>Interview notes</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="wrap">
+      <span class="brand"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="5.5" r="2.2"/><circle cx="5.5" cy="18.5" r="2.2"/><circle cx="18.5" cy="12" r="2.2"/><path d="M7.7 5.8c5 .5 4.3 6.2 8.6 6.2m-8.6 6.2c5-.5 4.3-6.2 8.6-6.2"/></svg>DEYRON interview notes</span>
+      <span class="mode">Private. Saved only on this computer.</span>
+    </div>
+  </header>
+
+  <main class="wrap notes">
+    <div class="top">
+      <h1>Interviews</h1>
+      <div class="actions">
+        <button class="btn primary" id="add" type="button">Add interview</button>
+        <button class="btn" id="export" type="button">Export for Excel</button>
+      </div>
+    </div>
+    <p class="problem" id="problem" role="alert" hidden></p>
+    <p class="small muted" id="saved" role="status"></p>
+
+    <form class="panel form" id="form" hidden>
+      <h2 id="form-title">New interview</h2>
+      <p class="small muted">Do not write names, employers or contact details.</p>
+      <div id="fields"></div>
+      <div class="actions">
+        <button class="btn primary" type="submit">Save</button>
+        <button class="btn" id="cancel" type="button">Cancel</button>
+        <button class="btn" id="delete" type="button">Delete interview</button>
+      </div>
+    </form>
+
+    <section class="panel summary" id="summary" aria-label="Progress"></section>
+    <section class="panel tallies" id="tallies" aria-label="Totals"></section>
+    <section class="panel scroll" id="list" aria-label="All interviews"></section>
+  </main>
+  <script src="feedback.js"></script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+{
+  "name": "deyron-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Checks branches written by AI coding agents, alone and together, and shows what is ready to review, what clashes and what needs your decision.",
+  "keywords": [
+    "git",
+    "merge",
+    "ai-agents",
+    "testing",
+    "cli",
+    "worktree"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Deyron-dev/deyron-agent.git"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "deyron": "dist/src/cli/main.js"
+  },
+  "exports": {
+    ".": "./dist/src/core/index.js"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepare": "node scripts/build.mjs",
+    "demo": "node demo/server.ts",
+    "deyron": "node src/cli/main.ts",
+    "test": "node --test \"test/*.test.ts\""
+  }
+}

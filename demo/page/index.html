@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A two-minute demo of DEYRON Agent on a sample project.">
+  <title>DEYRON Agent demo</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <svg width="0" height="0" class="hidden" aria-hidden="true">
+    <defs>
+      <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12.4 2.7 2.7L16 9.6"/></symbol>
+      <symbol id="i-question" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.5a2.5 2.5 0 1 1 3.6 2.3c-.8.4-1.2.9-1.2 1.7M12 16.6v.1"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24"><path d="M8.3 3h7.4L21 8.3v7.4L15.7 21H8.3L3 15.7V8.3z"/><path d="M8 12h8"/></symbol>
+      <symbol id="i-dash" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3.2 3.2"/></symbol>
+      <symbol id="i-cross" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></symbol>
+      <symbol id="i-note" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8.2v.1"/></symbol>
+      <symbol id="i-running" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.2-8.6"/></symbol>
+      <symbol id="i-compare" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="16" rx="1.5"/><path d="M5.5 9h2m-2 4h2m9-4h2m-2 4h2"/></symbol>
+      <symbol id="i-base" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 3v5.5m0 7V21"/></symbol>
+      <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2c0 4-4.5 5-12 5.3"/></symbol>
+      <symbol id="i-merge" viewBox="0 0 24 24"><circle cx="5.5" cy="5.5" r="2.2"/><circle cx="5.5" cy="18.5" r="2.2"/><circle cx="18.5" cy="12" r="2.2"/><path d="M7.7 5.8c5 .5 4.3 6.2 8.6 6.2m-8.6 6.2c5-.5 4.3-6.2 8.6-6.2"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M3.5 6 5 7.5l3-2.8M3.5 13 5 14.5l3-2.8M12 6.2h8.5M12 13.2h8.5M12 20h8.5M4 20h3"/></symbol>
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15L19 12z"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="bar">
+    <div class="wrap">
+      <a class="brand" href="index.html"><svg class="icon" aria-hidden="true"><use href="#i-merge"/></svg>DEYRON Agent</a>
+      <nav aria-label="Pages">
+        <a href="index.html" aria-current="page">Demo</a>
+        <a href="about.html">How it works</a>
+      </nav>
+      <span class="mode" id="mode">Sample shop project. Its branches were staged for this demo.</span>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="intro" id="intro">
+      <div class="pitch">
+        <h1 id="headline">Know what to merge when AI agents write your code</h1>
+        <p class="lead" id="status" role="status">DEYRON tests every AI-written branch on your computer, alone and then together. It shows which are ready to review, which clash, and which need your decision.</p>
+        <p class="for" id="audience">For developers who have several AI coding agents working at once.</p>
+        <div class="actions">
+          <button class="btn primary" id="check" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Check five sample branches</span></button>
+          <button class="btn" id="replay" type="button" hidden>Play recorded run</button>
+        </div>
+      </div>
+      <figure class="problem-picture" id="picture">
+        <figcaption>The problem: passing alone is not enough</figcaption>
+        <div class="flow">
+          <div class="node ok"><strong>prices-in-cents</strong><span><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Its tests pass</span></div>
+          <div class="node ok"><strong>free-shipping</strong><span><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Its tests pass</span></div>
+          <svg class="wires" viewBox="0 0 80 160" preserveAspectRatio="none" aria-hidden="true"><path d="M0 38C48 38 32 80 80 80M0 122C48 122 32 80 80 80"/></svg>
+          <div class="node bad"><strong>Both merged</strong><span><svg class="icon" aria-hidden="true"><use href="#i-cross"/></svg>A test fails</span></div>
+        </div>
+        <p>Each agent usually tests only its own branch, so neither one warns you. Both branches are in the sample below.</p>
+      </figure>
+    </section>
+
+    <p class="problem" id="problem" role="alert" hidden></p>
+
+    <section aria-labelledby="stages-title">
+      <h2 class="quiet" id="stages-title">What DEYRON does, step by step</h2>
+      <ol class="stages" id="stages"></ol>
+    </section>
+
+    <div class="stage">
+      <div class="column">
+        <section class="panel" aria-labelledby="list-title">
+          <header class="panel-head">
+            <h2 id="list-title">Branches</h2>
+            <span id="list-note">Select one to see what it changed</span>
+          </header>
+          <table class="branches">
+            <thead>
+              <tr><th scope="col">Branch and task</th><th scope="col">Tests alone</th><th scope="col">With the others</th></tr>
+            </thead>
+          </table>
+        </section>
+        <section class="panel" aria-labelledby="guide-title">
+          <header class="panel-head"><h2 id="guide-title">What each status means</h2></header>
+          <dl class="guide" id="guide"></dl>
+        </section>
+        <section class="panel" id="after" aria-labelledby="unchecked-title" hidden>
+          <header class="panel-head"><h2 id="unchecked-title">What this did not check</h2></header>
+          <div class="pad">
+            <p>Passing tests do not prove that code is correct. Still up to you:</p>
+            <ul class="plain-list" id="not-checked"></ul>
+            <p class="small muted" id="combined"></p>
+          </div>
+        </section>
+      </div>
+      <section class="panel detail" id="detail" aria-label="Selected branch"></section>
+    </div>
+    <noscript><p class="problem">This demo needs JavaScript.</p></noscript>
+  </main>
+
+  <script src="recording.js"></script>
+  <script src="explain.js"></script>
+  <script src="demo.js"></script>
+</body>
+</html>
