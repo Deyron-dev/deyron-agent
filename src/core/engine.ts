@@ -116,7 +116,7 @@ export async function inspect(options: InspectOptions): Promise<Report> {
 
     emit({ type: 'phase', phase: 'together' });
     const together = await combine(bench, checker, mergeable, conflicts, baseEvidence);
-    const order = await checkOrder(bench, checker, together, options.eachStep ?? false);
+    const order = await checkOrder(bench, checker, together, baseEvidence, options.eachStep ?? false);
 
     inheritDecisions(work);
     const sharedWith = countSharedFiles(work);
@@ -228,10 +228,11 @@ class Checker {
   }
 
   /** A pass that is already known for this commit, without running anything. */
-  async knownPass(commit: string): Promise<boolean> {
-    if (!this.recipe) return false;
+  async knownPass(commit: string): Promise<Evidence | null> {
+    if (!this.recipe) return null;
     const key = evidenceKey(await this.bench.treeOf(commit), this.recipe);
-    return ((await this.active.get(key)) ?? this.store.get(key))?.outcome === 'passed';
+    const evidence = (await this.active.get(key)) ?? this.store.get(key);
+    return evidence?.outcome === 'passed' ? evidence : null;
   }
 
   async save(): Promise<void> {
@@ -590,6 +591,19 @@ interface Together {
   unclear: string | null;
 }
 
+/** Says so when a run of `group` had fewer tests than the base, or than one of its branches alone. */
+function testsLost(evidence: Evidence, group: Work[], baseEvidence: Evidence | null): string | null {
+  let expected = baseEvidence?.tests?.executed ?? 0;
+  let where = 'on the base branch';
+  for (const { evidence: alone, candidate } of group) {
+    if ((alone?.tests?.executed ?? 0) <= expected) continue;
+    expected = alone?.tests?.executed ?? 0;
+    where = `with ${candidate.name} alone`;
+  }
+  const now = evidence.tests?.executed ?? 0;
+  return now < expected ? `only ${now} test${now === 1 ? '' : 's'} ran, down from ${expected} ${where}` : null;
+}
+
 /** Why a combined run settles nothing. Null when it clearly passed or clearly failed. */
 function whyUnclear(evidence: Evidence, group: Work[], baseEvidence: Evidence | null): string | null {
   switch (evidence.outcome) {
@@ -601,11 +615,30 @@ function whyUnclear(evidence: Evidence, group: Work[], baseEvidence: Evidence | 
     case 'passed': break;
   }
   // A clash can also make tests disappear instead of fail.
-  const expected = baseEvidence?.tests?.executed;
-  const explained = group.some((item) => alerts(item) > 0 || !item.evidence?.tests?.executed);
-  if (group.length < 2 || explained || !expected) return null;
-  const now = evidence.tests?.executed ?? 0;
-  return now < expected ? `only ${now} test${now === 1 ? '' : 's'} ran, down from ${expected} on the base branch` : null;
+  const explained = group.some((item) => !ranAllTests(item, baseEvidence));
+  return group.length < 2 || explained ? null : testsLost(evidence, group, baseEvidence);
+}
+
+/** Whether this branch alone ran at least as many tests as the base. A branch that runs fewer can hide a failure of others. */
+function ranAllTests(item: Work, baseEvidence: Evidence | null): boolean {
+  const ran = item.evidence?.tests?.executed ?? 0;
+  return ran > 0 && ran >= (baseEvidence?.tests?.executed ?? 0);
+}
+
+/**
+ * Checks `commit`, which holds `group`. The branches that ran all tests must first pass without the others.
+ * Returns the run that settles it, and the branches in that run.
+ */
+async function evaluateGroup(
+  bench: Workbench, checker: Checker, commit: string, group: Work[], baseEvidence: Evidence | null,
+): Promise<{ evidence: Evidence | null; tested: Work[] }> {
+  const full = group.filter((item) => ranAllTests(item, baseEvidence));
+  if (full.length > 1 && full.length < group.length) {
+    const own = await mergeAll(bench, full);
+    const evidence = own && (await checker.evaluate(own, full));
+    if (!evidence || evidence.outcome !== 'passed' || whyUnclear(evidence, full, baseEvidence)) return { evidence: evidence || null, tested: full };
+  }
+  return { evidence: await checker.evaluate(commit, group), tested: group };
 }
 
 /** Finds a set of branches that work together, and names the ones that do not. */
@@ -622,6 +655,7 @@ async function combine(
     .filter((item) => !baseUsable || (item.evidence ? item.evidence.outcome === 'passed' : item.mayRun))
     .sort(
       (a, b) =>
+        Number(ranAllTests(b, baseEvidence)) - Number(ranAllTests(a, baseEvidence)) ||
         alerts(a) - alerts(b) ||
         conflictCount(a) - conflictCount(b) ||
         a.changedLines - b.changedLines ||
@@ -660,7 +694,7 @@ async function combine(
   }
 
   if (!tip || !baseUsable) return { kept: landing, issues: [], evidence: null, unclear: null };
-  const all = await checker.evaluate(tip, landing);
+  const { evidence: all, tested } = await evaluateGroup(bench, checker, tip, landing, baseEvidence);
   if (!all) {
     if (landing.length > 1) {
       for (const item of landing) {
@@ -669,11 +703,11 @@ async function combine(
     }
     return { kept: landing, issues: [], evidence: null, unclear: null };
   }
-  const unclear = whyUnclear(all, landing, baseEvidence);
+  const unclear = whyUnclear(all, tested, baseEvidence);
   if (unclear) {
     // Nobody can be blamed for this, so nobody is.
-    for (const item of landing) addUnclear(item, landing, all, unclear);
-    return { kept: landing, issues: [], evidence: all, unclear };
+    for (const item of tested) addUnclear(item, tested, all, unclear);
+    return { kept: tested, issues: [], evidence: all, unclear };
   }
   if (all.outcome === 'passed') return { kept: landing, issues: [], evidence: all, unclear: null };
   return separate(bench, checker, landing, baseEvidence);
@@ -716,28 +750,32 @@ async function separate(bench: Workbench, checker: Checker, landing: Work[], bas
       continue;
     }
     const group: Work[] = [...kept, item];
-    const result = await checker.evaluate(next, group);
-    if (!result) continue;
-    const unclear = whyUnclear(result, group, baseEvidence);
-    if (unclear) addUnclear(item, group, result, unclear);
+    const { evidence: result, tested } = await evaluateGroup(bench, checker, next, group, baseEvidence);
+    if (!result || !tested.includes(item)) {
+      // No run says anything about this branch, so it is neither cleared nor blamed.
+      if (item.evidence) item.reasons.push({ code: 'not-run', message: `Not checked together with ${listText(names(kept))} yet` });
+      continue;
+    }
+    const unclear = whyUnclear(result, tested, baseEvidence);
+    if (unclear) addUnclear(item, tested, result, unclear);
     else if (result.outcome === 'passed') {
       tip = next;
       kept = group;
       evidence = result;
     } else {
-      const pair = await findPartner(bench, checker, item, kept, result);
-      clashes.push(pair ?? { item, partners: [...kept], evidence: result });
+      // Only branches that were in the failing run can be the reason for it.
+      const partners = tested.filter((other) => other !== item);
+      clashes.push((await findPartner(bench, checker, item, partners, result)) ?? { item, partners, evidence: result });
     }
   }
 
   const larger = findLargerSet(landing, kept, clashes);
   if (larger) {
-    let commit: string | null = null;
-    for (const item of larger) commit = commit ? await mergeInto(bench, commit, item.merged as string) : item.merged;
-    const result = commit ? await checker.evaluate(commit, larger) : null;
-    if (result?.outcome === 'passed' && !whyUnclear(result, larger, baseEvidence)) {
+    const commit = await mergeAll(bench, larger);
+    const run = commit ? await evaluateGroup(bench, checker, commit, larger, baseEvidence) : null;
+    if (run?.evidence?.outcome === 'passed' && !whyUnclear(run.evidence, run.tested, baseEvidence)) {
       kept = larger;
-      evidence = result;
+      evidence = run.evidence;
     }
   }
 
@@ -772,6 +810,15 @@ async function mergeInto(bench: Workbench, tip: string, own: string): Promise<st
   return merge.clean ? bench.commit(merge.tree, [tip, own]) : null;
 }
 
+async function mergeAll(bench: Workbench, items: Work[]): Promise<string | null> {
+  let tip: string | null = null;
+  for (const [index, item] of items.entries()) {
+    tip = index ? await mergeInto(bench, tip as string, item.merged as string) : item.merged;
+    if (!tip) return null;
+  }
+  return tip;
+}
+
 /** Leaving out one branch that clashes with several others can keep more of the work. */
 function findLargerSet(landing: Work[], kept: Work[], clashes: Clash[]): Work[] | null {
   const tangled = new Set(landing.filter((item) => !kept.includes(item) && !clashes.some((clash) => clash.item === item)));
@@ -793,7 +840,7 @@ function findLargerSet(landing: Work[], kept: Work[], clashes: Clash[]): Work[] 
 
 /** Merging happens one branch at a time, so the base could break halfway even when the end result passes. */
 async function checkOrder(
-  bench: Workbench, checker: Checker, together: Together, eachStep: boolean,
+  bench: Workbench, checker: Checker, together: Together, baseEvidence: Evidence | null, eachStep: boolean,
 ): Promise<Pick<Report['plan'], 'steps' | 'caution'>> {
   const { kept, evidence, unclear } = together;
   if (!evidence || unclear || evidence.outcome !== 'passed') return { steps: 'not-tested', caution: null };
@@ -806,7 +853,7 @@ async function checkOrder(
     const group = kept.slice(0, index + 1);
     if (eachStep) {
       const result = await checker.evaluate(tip, group);
-      if (result && result.outcome !== 'passed') {
+      if (result && (result.outcome !== 'passed' || whyUnclear(result, group, baseEvidence))) {
         const happened = result.outcome === 'failed' ? 'the check fails' : 'the check gives no clear pass';
         return {
           steps: 'breaks-on-the-way',
@@ -814,7 +861,10 @@ async function checkOrder(
         };
       }
       known &&= result !== null;
-    } else known &&= await checker.knownPass(tip);
+    } else {
+      const pass = await checker.knownPass(tip);
+      known &&= pass !== null && !whyUnclear(pass, group, baseEvidence);
+    }
   }
   return known
     ? { steps: 'each-step-passed', caution: null }
@@ -834,9 +884,9 @@ function parentsFirst(items: Work[]): Work[] {
 }
 
 /** Looks for one branch that is enough to make `item` fail. An unclear run never names anyone. */
-async function findPartner(bench: Workbench, checker: Checker, item: Work, kept: Work[], failure: Evidence): Promise<Clash | null> {
-  if (kept.length === 1) return { item, partners: kept, evidence: failure };
-  for (const other of kept.toReversed()) {
+async function findPartner(bench: Workbench, checker: Checker, item: Work, partners: Work[], failure: Evidence): Promise<Clash | null> {
+  if (partners.length === 1) return { item, partners, evidence: failure };
+  for (const other of partners.toReversed()) {
     const pair = await mergeInto(bench, other.merged as string, item.merged as string);
     const result = pair && (await checker.evaluate(pair, [other, item]));
     if (result && result.outcome === 'failed') return { item, partners: [other], evidence: result };
@@ -901,9 +951,9 @@ function planSummary(together: Together, baseEvidence: Evidence | null, check: s
   if (together.unclear) return `The result for these branches together is unclear: ${together.unclear}`;
   if (!together.evidence) return 'These branches have not been checked together yet';
   if (!together.evidence.tests?.executed) return 'The command succeeds with these branches merged, but DEYRON could not see that any test ran';
-  return together.kept.length > 1
-    ? `Your check passes with these ${together.kept.length} branches merged together`
-    : 'Your check passes with this branch merged';
+  const merged = together.kept.length > 1 ? `these ${together.kept.length} branches merged together` : 'this branch merged';
+  const lost = testsLost(together.evidence, together.kept, baseEvidence);
+  return lost ? `The command succeeds with ${merged}, but ${lost}` : `Your check passes with ${merged}`;
 }
 
 function listNotChecked(branches: BranchReport[], check: string | null, freshness: Freshness, leftOut: string[]): string[] {

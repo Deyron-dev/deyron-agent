@@ -32,9 +32,14 @@ suite('a branch is checked only when tests ran', { concurrency: 3 }, () => {
   });
 
   test('zero tests, or only skipped tests, are not enough', async (t) => {
-    const repo = new TestRepo(t, { 'check.js': fakeCheck('') });
-    repo.branch('none', { 'check.js': "console.log('# tests 0')" });
-    repo.branch('skipped', { 'check.js': "console.log('# tests 3\\n# skipped 3')" });
+    // Each branch adds its own file, so the two do not conflict with each other.
+    const repo = new TestRepo(t, {
+      'check.js': fakeCheck(`
+        if (has('none')) { console.log('# tests 0'); process.exit(0); }
+        if (has('skipped')) { console.log('# tests 3\\n# skipped 3'); process.exit(0); }`),
+    });
+    repo.branch('none', { none: '1' });
+    repo.branch('skipped', { skipped: '2' });
     const report = await run(repo);
     for (const name of ['none', 'skipped']) {
       assert.equal(branch(report, name).verdict, 'unverified', name);
