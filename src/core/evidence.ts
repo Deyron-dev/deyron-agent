@@ -36,7 +36,7 @@ export function evidenceKey(tree: string, recipe: Recipe): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
-/** Changes when an install modifies a linked folder. */
+/** Changes when an install modifies a linked folder. Results from before folders were copied may be wrong, so they never match. */
 export async function describeLinks(root: string, links: string[]): Promise<string> {
   const states = await Promise.all(
     links.map(async (link) => {
@@ -51,7 +51,7 @@ export async function describeLinks(root: string, links: string[]): Promise<stri
       return `${link}:missing`;
     }),
   );
-  return states.join('|');
+  return links.length ? `copied|${states.join('|')}` : '';
 }
 
 const LOCK_WAIT_MS = 10_000;
@@ -62,6 +62,7 @@ export class EvidenceStore {
   private data: StoreFile;
   /** What this run adds. Saving puts it on top of what other runs saved meanwhile. */
   private readonly added: StoreFile = { version: STORE_VERSION, results: {}, branches: {} };
+  private readonly forgottenLinks = new Set<string>();
   private unsaved = false;
   private queue: Promise<void> = Promise.resolve();
 
@@ -86,6 +87,19 @@ export class EvidenceStore {
   put(evidence: Evidence): void {
     this.data.results[evidence.key] = this.added.results[evidence.key] = evidence;
     this.unsaved = true;
+  }
+
+  /** Removes every result that used this linked folder, also the ones that are already saved. */
+  forgetLink(name: string): void {
+    this.forgottenLinks.add(name);
+    for (const { results } of [this.data, this.added]) {
+      for (const [key, evidence] of Object.entries(results)) if (this.isForgotten(evidence)) delete results[key];
+    }
+    this.unsaved = true;
+  }
+
+  private isForgotten(evidence: Evidence): boolean {
+    return evidence.links.some((link) => this.forgottenLinks.has(link));
   }
 
   noteBranch(branch: string, entry: LastChecked): void {
@@ -114,6 +128,7 @@ export class EvidenceStore {
     await keepOlderVersion(this.file);
     const disk = await read(this.file);
     const results = Object.entries({ ...disk.results, ...this.added.results })
+      .filter(([, evidence]) => !this.isForgotten(evidence))
       .sort(([, a], [, b]) => b.ranAt.localeCompare(a.ranAt))
       .slice(0, KEEP_RESULTS);
     const data: StoreFile = {

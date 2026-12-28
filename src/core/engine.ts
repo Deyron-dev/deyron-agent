@@ -5,6 +5,7 @@ import { countFiles, discover, findLeftOut, openRepository, readRefs, resolveBas
 import { describeLinks, evidenceKey, EvidenceStore, type Recipe } from './evidence.ts';
 import { checkFreshness } from './freshness.ts';
 import { mapLimit, START_DELAYS_MS, StartError } from './git.ts';
+import { checkLink, findChange, openLink, type LinkedFolder, type Snapshot } from './links.ts';
 import { classifyFault, countFailures, countTests, runCommand, tail } from './runner.ts';
 import { findTampering, needsContent, type FileChange } from './tamper.ts';
 import {
@@ -23,7 +24,7 @@ import {
   type Verdict,
 } from './types.ts';
 import { chooseVariables, type Variables } from './variables.ts';
-import { checkLinks, SetupError, Workbench } from './workbench.ts';
+import { SetupError, Workbench } from './workbench.ts';
 
 const GIT_JOBS = 8;
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
@@ -56,7 +57,11 @@ export async function inspect(options: InspectOptions): Promise<Report> {
 
   emit({ type: 'phase', phase: 'discover' });
   const repo = await openRepository(options.repository);
-  checkLinks(repo.root, links);
+  // Stops early when a linked folder cannot be used, because that is not the fault of any branch.
+  const folders = await Promise.all(links.map((link) => openLink(repo.root, link)));
+  // Recorded before anything else reads the folders, so that a change during the run is always noticed.
+  const installed = new Map<LinkedFolder, Snapshot>();
+  if (check && options.run !== false) for (const folder of folders) installed.set(folder, await checkLink(folder));
   const refsBefore = await readRefs(repo);
   const base = await resolveBase(repo, options.base);
   const { freshness, warning } = await checkFreshness(repo, base, options.askServer ?? false);
@@ -76,7 +81,7 @@ export async function inspect(options: InspectOptions): Promise<Report> {
           variables: variables.fingerprint,
         }
       : null;
-    const checker = new Checker(bench, store, recipe, options, variables, base);
+    const checker = new Checker(bench, store, recipe, installed, options, variables, base);
 
     emit({ type: 'phase', phase: 'compare' });
     const parents = await findParents(bench, base.commit, candidates);
@@ -99,7 +104,7 @@ export async function inspect(options: InspectOptions): Promise<Report> {
     const conflicts = await findConflicts(bench, mergeable);
 
     emit({ type: 'phase', phase: 'base' });
-    const baseEvidence = await checker.evaluate(base.commit, []);
+    let baseEvidence = await checker.evaluate(base.commit, []);
     const baseUsable = baseEvidence?.outcome === 'passed';
 
     emit({ type: 'phase', phase: 'branches' });
@@ -112,11 +117,22 @@ export async function inspect(options: InspectOptions): Promise<Report> {
         }
       });
     }
+    const unjudged = mergeable.map((item) => ({ item, reasons: [...item.reasons], findings: [...item.findings] }));
     for (const item of mergeable) judgeAlone(item, base.commit, baseEvidence, freshness, check, store);
 
     emit({ type: 'phase', phase: 'together' });
-    const together = await combine(bench, checker, mergeable, conflicts, baseEvidence);
-    const order = await checkOrder(bench, checker, together, baseEvidence, options.eachStep ?? false);
+    let together = await combine(bench, checker, mergeable, conflicts, baseEvidence);
+    let order = await checkOrder(bench, checker, together, baseEvidence, options.eachStep ?? false);
+
+    if (checker.changed && baseEvidence) {
+      // The results may describe different packages, so all of them go and every branch is judged again without one.
+      baseEvidence = { ...baseEvidence, outcome: 'could-not-run', problem: checker.changed, outputTail: '' };
+      checker.combinations.length = 0;
+      for (const { item, reasons, findings } of unjudged) Object.assign(item, { reasons, findings, evidence: null });
+      for (const item of mergeable) judgeAlone(item, base.commit, baseEvidence, freshness, check, store);
+      together = await combine(bench, checker, mergeable, conflicts, baseEvidence);
+      order = await checkOrder(bench, checker, together, baseEvidence, false);
+    }
 
     inheritDecisions(work);
     const sharedWith = countSharedFiles(work);
@@ -181,22 +197,27 @@ const MAX_FAULTS = START_DELAYS_MS.length + 1;
 class Checker {
   runs = 0;
   reused = 0;
+  /** Says that a linked folder changed during the run. From then on nothing runs, and no result counts. */
+  changed: string | null = null;
   readonly warnings: string[] = [];
   readonly combinations: Evidence[] = [];
   private readonly bench: Workbench;
   private readonly store: EvidenceStore;
   private readonly recipe: Recipe | null;
+  private readonly installed: Map<LinkedFolder, Snapshot>;
   private readonly options: InspectOptions;
   private readonly variables: Variables;
   private readonly base: { name: string; commit: string };
   private readonly active = new Map<string, Promise<Evidence>>();
 
   constructor(
-    bench: Workbench, store: EvidenceStore, recipe: Recipe | null, options: InspectOptions, variables: Variables, base: { name: string; commit: string },
+    bench: Workbench, store: EvidenceStore, recipe: Recipe | null, installed: Map<LinkedFolder, Snapshot>, options: InspectOptions, variables: Variables,
+    base: { name: string; commit: string },
   ) {
     this.bench = bench;
     this.store = store;
     this.recipe = recipe;
+    this.installed = installed;
     this.options = options;
     this.variables = variables;
     this.base = base;
@@ -257,6 +278,18 @@ class Checker {
     return { ...evidence, reused: true, tested: this.describe(group), firstTested: evidence.firstTested ?? evidence.tested };
   }
 
+  /** Compares the linked folders with what they were at the start. */
+  private async lookForChange(): Promise<void> {
+    for (const [folder, before] of this.installed) {
+      const path = this.changed ? null : await findChange(folder, before);
+      if (!path || this.changed) continue;
+      this.changed = `"${folder.name}" changed while DEYRON was running (${path}), so no result can be trusted. Run DEYRON again when nothing is changing it`;
+      this.warnings.push(this.changed);
+      // A stored result does not say which packages it used exactly, so a later run could take it for its own.
+      this.store.forgetLink(folder.name);
+    }
+  }
+
   private async execute(commit: string, tree: string, key: string, recipe: Recipe, group: Work[]): Promise<Evidence> {
     const label = this.label(group);
     this.options.onEvent?.({ type: 'run-started', label });
@@ -266,6 +299,8 @@ class Checker {
     for (;;) {
       last = await this.attempt(commit, recipe);
       attempts.push(last);
+      await this.lookForChange();
+      if (this.changed) break;
       const faults = count('could-not-run');
       if (last.outcome === 'could-not-run' && faults < MAX_FAULTS) {
         await wait(START_DELAYS_MS[faults - 1], undefined, { signal: this.options.signal }).catch(() => this.options.signal?.throwIfAborted());
@@ -290,6 +325,7 @@ class Checker {
       }
     }
 
+    if (this.changed) result = { ...result, outcome: 'could-not-run', problem: this.changed };
     const { startedAt: _, ...summary } = result;
     const earlier = this.store.get(key);
     const evidence: Evidence = {
@@ -331,9 +367,10 @@ class Checker {
       problem: outcome === 'could-not-run' ? this.variables.hide(message) : null,
     });
 
+    if (this.changed) return stopped('could-not-run', this.changed);
     let folder: Awaited<ReturnType<Workbench['checkout']>>;
     try {
-      folder = await this.bench.checkout(commit, recipe.links);
+      folder = await this.bench.checkout(commit, [...this.installed.keys()]);
     } catch (error) {
       signal?.throwIfAborted();
       const { message } = error as Error;

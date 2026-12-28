@@ -13,7 +13,8 @@ Usage
 Options
   --run <command>      Command that decides pass or fail
   --setup <command>    Runs first in every scratch folder, such as "npm ci"
-  --link <folder>      Reuse an installed folder, such as node_modules (repeatable)
+  --link <folder>      Copy an installed folder, such as node_modules, into every
+                       scratch folder (repeatable). Not for build output
   --repo <path>        Repository to inspect (default: current folder)
   --base <branch>      Branch to merge into (default: detected)
   --branch <name>      Only this branch (repeatable)

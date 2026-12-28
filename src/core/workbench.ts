@@ -1,9 +1,10 @@
-import { copyFile, lstat, mkdir, mkdtemp, rm, rmdir, symlink, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Repository } from './discover.ts';
 import { git, gitLine, gitRaw, GitError } from './git.ts';
+import { copyLink, leadsStraight, type LinkedFolder } from './links.ts';
 
 export interface MergeResult {
   clean: boolean;
@@ -13,13 +14,6 @@ export interface MergeResult {
 
 /** The branch itself prevents its scratch copy from being prepared as asked. */
 export class SetupError extends Error {}
-
-/** Stops early when the options are wrong, because that is not the fault of any branch. */
-export function checkLinks(root: string, links: string[]): void {
-  for (const link of links) {
-    if (!existsSync(linkPaths(root, root, link).source)) throw new Error(`Cannot link "${link}": it does not exist in ${root}`);
-  }
-}
 
 const IDENTITY = ['-c', 'user.name=DEYRON', '-c', 'user.email=deyron@localhost', '-c', 'commit.gpgsign=false'];
 
@@ -42,7 +36,6 @@ export class Workbench {
   private readonly bench: string;
   private readonly settings: Map<string, string>;
   private counter = 0;
-  private keep = false;
 
   private constructor(repo: Repository, dir: string, settings: Map<string, string>) {
     this.repo = repo;
@@ -140,19 +133,13 @@ export class Workbench {
       .map((line) => line.slice(line.indexOf('\t') + 1));
   }
 
-  /** A fresh folder with exactly the files of `commit`. */
-  async checkout(commit: string, links: string[]): Promise<{ path: string; dispose: () => Promise<void> }> {
+  /**
+   * A fresh folder with exactly the files of `commit`, plus copies of the linked folders. Its path is never used
+   * again, because a process that an earlier run left behind could still change what is there.
+   */
+  async checkout(commit: string, links: LinkedFolder[]): Promise<{ path: string; dispose: () => Promise<void> }> {
     const path = join(this.dir, `r${++this.counter}`);
-    const linked: string[] = [];
     const dispose = async () => {
-      // Links first: a recursive delete must never reach the real folder behind them.
-      try {
-        for (const link of linked) await removeLink(link);
-      } catch {
-        this.keep = true;
-        this.warnings.push(`Left a scratch folder in place, because the link inside it could not be removed: ${path}`);
-        return;
-      }
       try {
         await rm(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
       } catch {
@@ -163,11 +150,14 @@ export class Workbench {
       await this.init(path, [join(this.bench, '.git', 'objects'), join(this.repo.commonDir, 'objects')]);
       await git(path, ['-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', '--force', commit]);
       for (const link of links) {
-        const { source, target } = linkPaths(this.repo.root, path, link);
-        if (existsSync(target)) throw new SetupError(`Cannot link "${link}": the branch already contains it`);
+        const target = join(path, link.inside);
+        if (existsSync(target)) throw new SetupError(`Cannot link "${link.name}": the branch already contains it`);
+        // A branch can contain a link that leads out of the scratch folder, so nothing is created before this is known.
+        let above = dirname(link.inside);
+        while (!existsSync(join(path, above))) above = dirname(above);
+        if (!(await leadsStraight(path, above))) throw new SetupError(`Cannot link "${link.name}": the branch has a link on the way to it`);
         await mkdir(dirname(target), { recursive: true });
-        await symlink(source, target, 'junction');
-        linked.push(target);
+        await copyLink(link, path);
       }
     } catch (error) {
       await dispose();
@@ -177,30 +167,10 @@ export class Workbench {
   }
 
   async close(): Promise<void> {
-    if (this.keep) return;
     try {
       await rm(this.dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
     } catch {
       this.warnings.push(`Could not delete the scratch folder: ${this.dir}`);
     }
-  }
-}
-
-function linkPaths(root: string, checkout: string, link: string): { source: string; target: string } {
-  const source = resolve(root, link);
-  const inside = relative(root, source);
-  if (!inside || inside.startsWith('..') || isAbsolute(inside)) {
-    throw new Error(`A linked folder must be inside the repository: ${link}`);
-  }
-  return { source, target: join(checkout, inside) };
-}
-
-async function removeLink(path: string): Promise<void> {
-  try {
-    if (!(await lstat(path)).isSymbolicLink()) return;
-    // Windows junctions are removed as folders, POSIX links as files.
-    await (process.platform === 'win32' ? rmdir(path) : unlink(path));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
 }

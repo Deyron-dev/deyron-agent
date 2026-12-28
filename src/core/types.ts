@@ -185,7 +185,7 @@ export interface InspectOptions {
   check?: string;
   /** Runs before the check in every scratch folder, for example `npm ci`. */
   setup?: string;
-  /** Folders to link from the main working copy, for example `node_modules`. */
+  /** Installed folders to copy from the main working copy, for example `node_modules`. The originals are only read. */
   links?: string[];
   /** Limit to these branch names. */
   branches?: string[];
