@@ -1,12 +1,13 @@
 import { realpath } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { isDependencyFile, rankAttention, type ChangedFile } from './attention.ts';
 import { countFiles, discover, findLeftOut, openRepository, readRefs, resolveBase, type Candidate } from './discover.ts';
 import { evidenceKey, EvidenceStore, type Recipe } from './evidence.ts';
 import { checkFreshness } from './freshness.ts';
 import { GitError, mapLimit, START_DELAYS_MS, StartError } from './git.ts';
-import { checkLink, describe, findChange, fingerprint, inside, openLinks, type LinkedFolder, type Snapshot } from './links.ts';
+import { checkLink, describe, findChange, fingerprint, openLinks, type LinkedFolder, type Snapshot } from './links.ts';
+import { Places } from './paths.ts';
 import { findEditableFolders } from './python.ts';
 import { classifyFault, countFailures, countingTip, countTests, failedNames, runCommand, tail } from './runner.ts';
 import { findTampering, isTestPath, needsContent, type FileChange } from './tamper.ts';
@@ -75,8 +76,9 @@ export async function inspect(options: InspectOptions): Promise<Report> {
   const leftOut = options.branches?.length ? [] : await findLeftOut(repo, base, candidates, options.refPrefixes);
   const store = await EvidenceStore.open(options.storeDir ?? join(repo.commonDir, 'deyron'));
   const variables = chooseVariables(options.env);
-  const roots = [...new Set([repo.root, await realpath(repo.root), ...repo.worktrees])];
-  const python = check ? await findEditableFolders(variables.env, roots) : [];
+  const places = await Places.of([repo.root, ...repo.worktrees]);
+  const python = check ? await findEditableFolders(variables.env, places) : [];
+  const tools = check ? await findToolFolders(variables.env, places) : new Map<string, string>();
   const bench = await Workbench.open(repo);
 
   try {
@@ -89,7 +91,7 @@ export async function inspect(options: InspectOptions): Promise<Report> {
           variables: variables.fingerprint,
         }
       : null;
-    const checker = new Checker(bench, store, recipe, installed, options, variables, base, { roots, python });
+    const checker = new Checker(bench, store, recipe, installed, options, variables, base, { tools, python });
 
     emit({ type: 'phase', phase: 'compare' });
     const parents = await findParents(bench, base.commit, candidates);
@@ -206,11 +208,28 @@ function changedRefs(before: Map<string, string>, after: Map<string, string>): s
 const MAX_FAULTS = START_DELAYS_MS.length + 1;
 
 /** Folders of the user that a check could reach instead of the branch's files. */
-interface Places {
-  /** Every working copy of the repository. */
-  roots: string[];
+interface Reachable {
+  /** Entries of PATH that are a `node_modules/.bin` of the repository, with their place in it. */
+  tools: Map<string, string>;
   /** Folders inside the repository that Python loads packages from. */
   python: string[];
+}
+
+const pathName = (env: NodeJS.ProcessEnv) => Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+
+async function findToolFolders(env: NodeJS.ProcessEnv, places: Places): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  for (const entry of new Set((env[pathName(env)] ?? '').split(delimiter))) {
+    if (!isAbsolute(entry)) continue;
+    // The folder can be written as it is, or under another name that hides what it is.
+    for (const name of [entry, await realpath(entry).catch(() => entry)]) {
+      const own = await places.locate(name);
+      if (own === null || !/(?:^|[\\/])node_modules[\\/]\.bin[\\/]?$/i.test(own)) continue;
+      found.set(entry, own);
+      break;
+    }
+  }
+  return found;
 }
 
 /** Runs the project's check on a commit, or reuses a result for identical content. */
@@ -228,14 +247,14 @@ class Checker {
   private readonly options: InspectOptions;
   private readonly variables: Variables;
   private readonly base: { name: string; commit: string };
-  private readonly places: Places;
+  private readonly reachable: Reachable;
   private readonly active = new Map<string, Promise<Evidence>>();
 
   constructor(
     bench: Workbench, store: EvidenceStore, recipe: Recipe | null, installed: Map<LinkedFolder, Snapshot>, options: InspectOptions, variables: Variables,
-    base: { name: string; commit: string }, places: Places,
+    base: { name: string; commit: string }, reachable: Reachable,
   ) {
-    this.places = places;
+    this.reachable = reachable;
     this.bench = bench;
     this.store = store;
     this.recipe = recipe;
@@ -383,14 +402,14 @@ class Checker {
   /** The variables for a run in `folder`, with places that would lead back to the user's own files changed. */
   private environment(folder: string): NodeJS.ProcessEnv {
     const env = { ...this.variables.env };
-    const name = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+    const name = pathName(env);
     // `npx` and `npm run` put the project's own tools here. A workspace tool there runs the user's version of it.
     env[name] = (env[name] ?? '').split(delimiter).map((entry) => {
-      const own = /[\\/]node_modules[\\/]\.bin[\\/]?$/.test(entry) ? inside(this.places.roots, entry) : null;
-      return own === null ? entry : join(folder, own);
+      const own = this.reachable.tools.get(entry);
+      return own === undefined ? entry : join(folder, own);
     }).join(delimiter);
-    if (this.places.python.length) {
-      env['PYTHONPATH'] = [...this.places.python.map((place) => join(folder, place)), ...(env['PYTHONPATH'] ? [env['PYTHONPATH']] : [])].join(delimiter);
+    if (this.reachable.python.length) {
+      env['PYTHONPATH'] = [...this.reachable.python.map((place) => join(folder, place)), ...(env['PYTHONPATH'] ? [env['PYTHONPATH']] : [])].join(delimiter);
     }
     return env;
   }
@@ -504,7 +523,7 @@ async function compare(bench: Workbench, base: string, item: Work, links: string
   const { candidate, parent } = item;
   const missing = await bench.missingFiles(candidate.commit);
   if (missing) {
-    const message = `This is a partial clone, and ${countFiles(missing)} of this branch ${missing === 1 ? 'was' : 'were'} never fetched. DEYRON does not download anything. Check the branch out once, or use a full clone`;
+    const message = `${countFiles(missing)} of this branch ${missing === 1 ? 'is' : 'are'} not on this computer, which is normal in a partial clone. DEYRON does not download anything. Check the branch out once, or use a full clone`;
     item.reasons.push({ code: 'could-not-run', message });
     return;
   }

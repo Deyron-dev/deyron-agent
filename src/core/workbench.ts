@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { Repository } from './discover.ts';
 import { git, gitLine, gitRaw, GitError } from './git.ts';
+import { realName } from './paths.ts';
 import { copyLink, leadsStraight, type LinkedFolder } from './links.ts';
 
 export interface MergeResult {
@@ -34,17 +35,14 @@ export class Workbench {
   readonly warnings: string[] = [];
   /** Part of the history was never fetched. */
   readonly shallow: boolean;
-  /** Files can be missing until Git fetches them, which DEYRON never does. */
-  readonly partial: boolean;
   private readonly repo: Repository;
   private readonly bench: string;
   private readonly settings: Map<string, string>;
   private counter = 0;
 
-  private constructor(repo: Repository, dir: string, settings: Map<string, string>, partial: boolean) {
+  private constructor(repo: Repository, dir: string, settings: Map<string, string>) {
     this.repo = repo;
     this.shallow = existsSync(join(repo.commonDir, 'shallow'));
-    this.partial = partial;
     this.dir = dir;
     this.bench = join(dir, 'b');
     this.settings = settings;
@@ -52,17 +50,16 @@ export class Workbench {
 
   static async open(repo: Repository): Promise<Workbench> {
     // Short names leave room for deep project paths on Windows.
-    const dir = await mkdtemp(join(tmpdir(), 'dy-'));
+    // One name for the folder: programs that ask the system where they are must get the same answer.
+    const dir = await realName(await mkdtemp(join(tmpdir(), 'dy-')));
     try {
       const settings = new Map<string, string>();
-      let partial = false;
       for (const entry of (await git(repo.root, ['config', '--list', '-z'])).split('\0')) {
         const split = entry.indexOf('\n');
         const key = split === -1 ? entry : entry.slice(0, split);
-        partial ||= /^(?:extensions\.partialclone|remote\..*\.promisor)$/.test(key);
         if (COPIED_SETTINGS.has(key)) settings.set(key, split === -1 ? 'true' : entry.slice(split + 1));
       }
-      const workbench = new Workbench(repo, dir, settings, partial);
+      const workbench = new Workbench(repo, dir, settings);
       await mkdir(join(dir, 'nohooks'));
       await workbench.init(workbench.bench, [join(repo.commonDir, 'objects')]);
       return workbench;
@@ -139,9 +136,8 @@ export class Workbench {
     return result.code === 0 ? result.stdout : null;
   }
 
-  /** Files of a commit that a partial clone has not fetched yet. */
+  /** Files of a commit that are not on this computer, as in a partial clone. Asks for the files themselves, not for a setting. */
   async missingFiles(commit: string): Promise<number> {
-    if (!this.partial) return 0;
     const objects = await this.run(['rev-list', '--objects', '--no-walk', '--missing=print', commit]);
     return objects.split('\n').filter((line) => line.startsWith('?')).length;
   }

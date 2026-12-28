@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, stat, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { mapLimit } from './git.ts';
+import { Places, within } from './paths.ts';
 
 const FILE_JOBS = 32;
 const WINDOWS = process.platform === 'win32';
@@ -22,23 +23,12 @@ export interface LinkedFolder {
 /** What a folder looks like: path to size and times, or to a link's target. */
 export type Snapshot = Map<string, string>;
 
-/** `path` seen from `folder`, or null when it is not inside. */
-function within(folder: string, path: string): string | null {
-  const inside = relative(folder, path);
-  return inside === '..' || /^\.\.[\\/]/.test(inside) || isAbsolute(inside) ? null : inside;
-}
-
-/** `path` seen from the innermost of `roots` that contains it, or null. */
-export function inside(roots: string[], path: string): string | null {
-  const places = roots.map((root) => within(root, path)).filter((place) => place !== null);
-  return places.sort((a, b) => a.length - b.length)[0] ?? null;
-}
-
 /** Opens the named folder. The name is written in one way, so that `node_modules/` is not a second folder. */
 export async function openLink(root: string, given: string): Promise<LinkedFolder> {
-  const path = resolve(root, given);
-  const inside = within(root, path);
+  const named = resolve(root, given);
+  const inside = within(root, named) ?? (await (await Places.of([root])).locate(named));
   if (!inside) throw new Error(`A linked folder must be inside the repository: ${given}`);
+  const path = join(root, inside);
   const name = inside.replaceAll('\\', '/');
   const info = await stat(path).catch(() => null);
   if (!info) throw new Error(`Cannot link "${name}": it does not exist in ${root}`);
@@ -132,10 +122,11 @@ export async function copyLink(folder: LinkedFolder, checkout: string): Promise<
   await mkdir(target);
   for (const entry of entries) if (entry.kind === 'folder') await mkdir(join(target, entry.path));
   const names = launcherNames(folder, checkout);
+  const places = await Places.of(folder.roots);
   await mapLimit(entries.filter((entry) => entry.kind === 'file'), FILE_JOBS, async ({ path }) => {
     const to = join(target, path);
     await copyFile(join(folder.source, path), to);
-    if (basename(dirname(path)) === '.bin') await renameInLauncher(to, names);
+    if (basename(dirname(path)) === '.bin') await renameInLauncher(to, names, places, checkout);
   });
   await mapLimit(entries.filter((entry) => entry.kind === 'link'), FILE_JOBS, async ({ path }) => {
     const to = await redirect(folder, path, checkout);
@@ -171,13 +162,40 @@ function launcherNames(folder: LinkedFolder, checkout: string): Array<[RegExp, s
 }
 
 /** pnpm's launchers list folders of the original, where another version of a workspace package could be found. */
-async function renameInLauncher(path: string, names: Array<[RegExp, string]>): Promise<void> {
+async function renameInLauncher(path: string, names: Array<[RegExp, string]>, places: Places, checkout: string): Promise<void> {
   if ((await stat(path)).size > LAUNCHER_LIMIT) return;
   const bytes = await readFile(path);
   const text = bytes.toString('utf8');
   if (!Buffer.from(text).equals(bytes)) return;
-  const renamed = names.reduce((result, [from, to]) => result.replace(from, () => to), text);
+  const renamed = await renameOthers(names.reduce((result, [from, to]) => result.replace(from, () => to), text), places, checkout);
   if (renamed !== text) await writeFile(path, renamed);
+}
+
+/** Absolute paths in a launcher, up to a character that separates paths. On Windows also as Unix shells there write them. */
+const WRITTEN_PATH = WINDOWS
+  ? /(?<![\w/\\.$}%~])(?:[a-z]:[\\/]|(?:\/mnt|\/proc\/cygdrive)?\/[a-z]\/)(?:(?!\s(?:[a-z]:)?[\\/])[^"';:*?<>|\r\n])+/gi
+  : /(?<![\w/\\.$}])\/(?:(?!\s\/)[^"';:\r\n])+/g;
+
+/** Finds the repository under any other name it has, which only the file system can tell. */
+async function renameOthers(text: string, places: Places, checkout: string): Promise<string> {
+  let result = '';
+  let done = 0;
+  for (const { 0: written, index } of text.matchAll(WRITTEN_PATH)) {
+    const unix = WINDOWS ? /^((?:\/mnt|\/proc\/cygdrive)?)\/([a-z])\//i.exec(written) : null;
+    const native = unix ? `${unix[2]}:/${written.slice(unix[0].length)}` : written;
+    // Everything up to a separator can be the repository, so the names are tried from the longest to the shortest.
+    for (let end = native.length; end > 0; end = Math.max(native.lastIndexOf('/', end - 1), native.lastIndexOf('\\', end - 1))) {
+      const name = native.slice(0, end).trimEnd();
+      if (!isAbsolute(name) || !(await places.isRoot(name))) continue;
+      const slashes = checkout.replaceAll('\\', '/');
+      const to = unix ? `${unix[1]}/${slashes.charAt(0).toLowerCase()}${slashes.slice(2)}` : name.includes('\\') ? checkout : slashes;
+      const length = name.length + (written.length - native.length);
+      result += text.slice(done, index) + to;
+      done = index + length;
+      break;
+    }
+  }
+  return result + text.slice(done);
 }
 
 /** A fingerprint of the exact state of the folders. Any edit, install or removal in them changes it. */

@@ -82,7 +82,8 @@ function start(cwd: string, args: string[], input: string | undefined, options: 
         cwd,
         windowsHide: true,
         // GIT_OPTIONAL_LOCKS stops `git status` from rewriting the user's index.
-        env: cleanEnv({ GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', ...options.env }),
+        // GIT_NO_LAZY_FETCH stops a partial clone from downloading files when something asks for them.
+        env: cleanEnv({ GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C', ...options.env }),
         timeout: options.timeoutMs,
         stdio: ['pipe', 'pipe', 'pipe'],
       },

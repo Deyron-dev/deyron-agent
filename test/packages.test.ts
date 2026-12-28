@@ -5,7 +5,8 @@ import { delimiter, join } from 'node:path';
 import { suite, test, type TestContext } from 'node:test';
 import { inspect, type InspectOptions } from '../src/core/index.ts';
 import { findEditableFolders } from '../src/core/python.ts';
-import { fakeCheck, TestRepo, type Files } from './helpers.ts';
+import { Places } from '../src/core/paths.ts';
+import { fakeCheck, otherNames, TestRepo, type Files } from './helpers.ts';
 
 const run = (repo: TestRepo, options: Partial<InspectOptions> = {}) =>
   inspect({ repository: repo.dir, check: 'node check.cjs', links: ['node_modules'], ...options });
@@ -107,40 +108,50 @@ test("a tool from the project's own .bin folder runs the version of the branch",
   repo.branch('breaks-tool', { 'tool/cli.cjs': fakeCheck('fail = 1;') });
   const name = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
   const before = process.env[name];
-  process.env[name] = `${join(repo.dir, 'node_modules', '.bin')}${delimiter}${before}`;
   t.after(() => { process.env[name] = before; });
-  const report = await run(repo, { check: 'own-tool' });
-  assert.equal(report.base.evidence?.outcome, 'passed');
-  assert.equal(report.branches[0]?.verdict, 'blocked');
+  // The same folder can be in PATH under any of its names.
+  const names = { 'its own name': repo.dir, ...otherNames(repo) };
+  const direct = join(repo.parent, 'bin');
+  symlinkSync(join(repo.dir, 'node_modules', '.bin'), direct, 'junction');
+  for (const [kind, folder] of [...Object.entries(names).map(([kind, root]) => [kind, join(root, 'node_modules', '.bin')]), ['a link to .bin itself', direct]] as Array<[string, string]>) {
+    process.env[name] = `${folder}${delimiter}${before}`;
+    const report = await run(repo, { check: 'own-tool', fresh: true });
+    assert.equal(report.base.evidence?.outcome, 'passed', kind);
+    assert.equal(report.branches[0]?.verdict, 'blocked', kind);
+  }
 });
 
 const PYTHON = ['python', 'python3'].find((name) => spawnSync(name, ['-c', 'import venv']).status === 0);
 
 test('a Python project installed in editable mode is tested as the branch has it', { skip: PYTHON ? false : 'needs Python' }, async (t) => {
+  // Older versions of Python cannot read every folder name from these files, so this one is plain.
   const repo = new TestRepo(t, {
     ...IGNORE,
     'src/shop/__init__.py': 'fee = 5\n',
     'tests/test_fee.py': 'import unittest\nimport shop\nclass Fee(unittest.TestCase):\n    def test_fee(self):\n        self.assertEqual(shop.fee, 5)\n',
-  });
+  }, 'my project');
   repo.branch('breaks', { 'src/shop/__init__.py': 'fee = 0\n' });
   const environment = join(repo.dir, '.venv');
   execFileSync(PYTHON as string, ['-m', 'venv', '--without-pip', environment]);
   const windows = process.platform === 'win32';
   const python = join(environment, windows ? 'Scripts' : 'bin', windows ? 'python.exe' : 'python');
-  const packages = execFileSync(python, ['-c', "import sysconfig; print(sysconfig.get_path('purelib'))"], { encoding: 'utf8' }).trim();
-  const source = join(repo.dir, 'src');
+  // Written as bytes, because Python prints text in the encoding of the console.
+  const packages = execFileSync(python, ['-c', "import sys, sysconfig; sys.stdout.buffer.write(sysconfig.get_path('purelib').encode('utf-8'))"], { encoding: 'utf8' });
   const check = `"${python}" -m unittest discover -s tests`;
 
-  writeFileSync(join(packages, '__editable__.shop-1.0.pth'), `${source}\n`);
-  assert.deepEqual(await findEditableFolders({}, [repo.dir]), ['src']);
-  const plain = await run(repo, { check, links: [] });
-  assert.equal(plain.base.evidence?.outcome, 'passed', plain.base.evidence?.outputTail);
-  assert.equal(plain.branches[0]?.verdict, 'blocked');
+  const places = await Places.of([repo.dir]);
+  for (const [kind, root] of Object.entries({ 'its own name': repo.dir, ...otherNames(repo) })) {
+    writeFileSync(join(packages, '__editable__.shop-1.0.pth'), `${join(root, 'src')}\n`);
+    assert.deepEqual(await findEditableFolders({}, places), ['src'], kind);
+    const plain = await run(repo, { check, links: [], fresh: true });
+    assert.equal(plain.base.evidence?.outcome, 'passed', plain.base.evidence?.outputTail);
+    assert.equal(plain.branches[0]?.verdict, 'blocked', kind);
+  }
 
   // The form that newer versions of setuptools write.
   writeFileSync(join(packages, '__editable__.shop-1.0.pth'), 'import __editable___shop_1_0_finder\n');
-  writeFileSync(join(packages, '__editable___shop_1_0_finder.py'), `import sys\nMAPPING = {'shop': ${JSON.stringify(join(source, 'shop'))}}\nfor place in MAPPING.values():\n    sys.path.append(place.rsplit(${JSON.stringify(windows ? '\\' : '/')}, 1)[0])\n`);
-  assert.deepEqual(await findEditableFolders({}, [repo.dir]), ['src']);
+  writeFileSync(join(packages, '__editable___shop_1_0_finder.py'), `import sys\nMAPPING = {'shop': ${JSON.stringify(join(repo.dir, 'src', 'shop'))}}\nfor place in MAPPING.values():\n    sys.path.append(place.rsplit(${JSON.stringify(windows ? '\\' : '/')}, 1)[0])\n`);
+  assert.deepEqual(await findEditableFolders({}, places), ['src']);
   const finder = await run(repo, { check, links: [], fresh: true });
   assert.equal(finder.base.evidence?.outcome, 'passed', finder.base.evidence?.outputTail);
   assert.equal(finder.branches[0]?.verdict, 'blocked');

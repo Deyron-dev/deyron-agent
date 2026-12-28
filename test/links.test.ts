@@ -7,7 +7,7 @@ import { evidenceKey } from '../src/core/evidence.ts';
 import { inspect, type BranchReport, type InspectOptions, type Report } from '../src/core/index.ts';
 import { leadsStraight } from '../src/core/links.ts';
 import { chooseVariables } from '../src/core/variables.ts';
-import { fakeCheck, TestRepo, type Files } from './helpers.ts';
+import { fakeCheck, otherNames, TestRepo, type Files } from './helpers.ts';
 
 const run = (repo: TestRepo, options: Partial<InspectOptions> = {}): Promise<Report> =>
   inspect({ repository: repo.dir, check: 'node check.cjs', links: ['node_modules'], ...options });
@@ -231,6 +231,27 @@ suite("workspace packages come from the branch, not from the user's files", { co
     const report = await run(repo);
     assert.equal(branch(report, 'a').verdict, 'checked');
     assert.match(readFileSync(join(repo.dir, 'node_modules/.bin/tool.cmd'), 'utf8'), /my prøject/);
+  });
+
+  test('launchers that use another name for the original folder name the copy too', async (t) => {
+    const repo = new TestRepo(t, { ...IGNORE, 'check.cjs': fakeCheck(`
+      const [first, second, unix, other] = fs.readFileSync('node_modules/.bin/tool.cmd', 'utf8').split('\\n');
+      const here = process.cwd(); const slashes = here.replaceAll('\\\\', '/');
+      const mine = process.platform === 'win32' ? '/mnt/' + slashes[0].toLowerCase() + slashes.slice(2) : slashes;
+      const wanted = ['SET A=' + here, 'run "' + here + '" ' + here, 'export B=' + mine + '/x:' + mine, 'keep'];
+      [first, second, unix].forEach((line, i) => { if (line.toLowerCase() !== wanted[i].toLowerCase()) { fail++; console.log(line, '|', wanted[i]); } });
+      if (!other.endsWith('neighbour')) fail++;`) });
+    repo.branch('a', { 'a.txt': '1' });
+    for (const [kind, name] of Object.entries(otherNames(repo))) {
+      const slashes = name.replaceAll('\\', '/');
+      const unix = process.platform === 'win32' ? `/mnt/${slashes.charAt(0).toLowerCase()}${slashes.slice(2)}` : slashes;
+      const text = `SET A=${name}\nrun "${name}" ${name}\nexport B=${unix}/x:${unix}\n${name} neighbour`;
+      repo.write({ 'node_modules/.bin/tool.cmd': text });
+      const report = await run(repo);
+      assert.equal(report.base.evidence?.outcome, 'passed', `${kind}: ${report.base.evidence?.outputTail}`);
+      assert.equal(branch(report, 'a').verdict, 'checked', kind);
+      assert.equal(readFileSync(join(repo.dir, 'node_modules/.bin/tool.cmd'), 'utf8'), text, 'the original is not changed');
+    }
   });
 
   test('a pass stored while links still reached the original is not used', async (t) => {

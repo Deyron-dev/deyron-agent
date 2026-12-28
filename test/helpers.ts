@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -12,9 +12,9 @@ export class TestRepo {
   readonly dir: string;
   readonly parent: string;
 
-  constructor(t: TestContext, files: Files) {
+  constructor(t: TestContext, files: Files, name = 'my prøject 测试') {
     this.parent = mkdtempSync(join(tmpdir(), 'deyron-test-'));
-    this.dir = join(this.parent, 'my prøject 测试');
+    this.dir = join(this.parent, name);
     mkdirSync(this.dir);
     t.after(() => rmSync(this.parent, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }));
     this.git('init', '--quiet', '--initial-branch=main');
@@ -53,6 +53,23 @@ export class TestRepo {
     this.git('switch', '--quiet', 'main');
     return commit;
   }
+}
+
+/**
+ * Other names for the same folder: a link, as macOS has for its temporary folder, and on Windows the
+ * short name, as GitHub has for its user folder. A disk can be set to have no short names.
+ */
+export function otherNames(repo: TestRepo): Record<string, string> {
+  const link = join(repo.parent, 'other name');
+  symlinkSync(repo.dir, link, 'junction');
+  const names: Record<string, string> = { link };
+  if (process.platform === 'win32') {
+    const script = join(repo.parent, 'short.cmd');
+    writeFileSync(script, '@chcp 65001 >nul\r\n@for %%I in ("%REPO%") do @echo %%~sI\r\n');
+    const short = execFileSync('cmd', ['/d', '/c', script], { encoding: 'utf8', env: { ...process.env, REPO: repo.dir } }).trim();
+    if (short.includes('~') && existsSync(short)) names['short name'] = short;
+  }
+  return names;
 }
 
 /** A tiny project whose check needs nothing installed. */
